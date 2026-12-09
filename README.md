@@ -11,10 +11,10 @@ The model (radar-2) prices each protocol from the snapshot's own figures: implie
 ## Run it
 
 ```sh
-mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input input/snapshot.json
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <path-to-snapshot.json>
 ```
 
-Requires Node.js 22.18 or later (standard library only, no install). The program writes `out/board.json`, `out/data.js`, `out/dashboard/`, `out/screenshots/` and `out/dossier.json`. It runs twice with identical bytes.
+The snapshot is the sealed input the competition mounts at `/input` in the grader; locally, take it from the unpacked kit (`input/snapshot.json`). Requires Node.js 22.18 or later (standard library only, no install). The program writes `out/board.json`, `out/data.js`, `out/dashboard/`, `out/screenshots/` and `out/dossier.json`. It runs twice with identical bytes.
 
 ---
 
