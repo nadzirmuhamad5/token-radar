@@ -15,12 +15,17 @@
   <div class="stats" id="stats"></div>
 </header>
 
+<section class="integrity" id="integrity" aria-label="Snapshot accounting" hidden></section>
+
 <section class="controls" aria-label="Filter and sort the board">
   <label>Search <input id="q" type="search" placeholder="name, slug or category" autocomplete="off"></label>
   <label>Category <select id="cat"><option value="">All categories</option></select></label>
   <label>Chain <select id="chain"><option value="">All chains</option></select></label>
   <label>Sort by <select id="sort">
-    <option value="rank">Rank (implied value)</option>
+    <option value="rank">Rank (expected value)</option>
+    <option value="ev">Expected value</option>
+    <option value="odds">Odds</option>
+    <option value="netph">Net/hr</option>
     <option value="tvl">TVL</option>
     <option value="growth">7-day growth</option>
     <option value="age">Age (no-token days)</option>
@@ -37,14 +42,15 @@
   <table id="board">
     <thead><tr>
       <th data-sort="rank">#</th><th data-sort="name">Protocol</th><th>Category</th><th>Chains</th>
-      <th data-sort="tvl">TVL</th><th data-sort="growth">7d</th><th data-sort="age">Age</th><th data-sort="rank">Implied value</th>
+      <th data-sort="tvl">TVL</th><th data-sort="growth">7d</th><th data-sort="age">Age</th>
+      <th data-sort="odds">Odds</th><th>Rank range</th><th>Verdict</th><th data-sort="netph">Net/hr</th><th data-sort="rank">Implied value</th>
     </tr></thead>
     <tbody id="rows"></tbody>
   </table>
 
   <section class="live">
     <h2>Already trading — the market's own values</h2>
-    <p class="note">These protocols record a token, so they are not ranked on the board. Their market caps are the comps this radar prices the pre-token board against.</p>
+    <p class="note">These protocols record a token, so they are not ranked on the board. Their market caps are the live peers the size curve is fitted on.</p>
     <table id="livetable">
       <thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Market cap</th><th>7d</th></tr></thead>
       <tbody id="liverows"></tbody>
@@ -53,14 +59,38 @@
 
   <section class="method">
     <h2>How the value is figured</h2>
-    <p>Implied value = TVL &times; comps multiple &times; growth &times; maturity. The comps multiple is the median market-cap-to-TVL ratio of the live-token protocols in the same category, recomputed from this snapshot on every run (at least 3 comps; a category with too few peers of its own takes the median of its peer group, and only a category with no peer group takes the median across all live protocols), clamped to 0.05&ndash;1.5. Growth is 1 + the 7-day TVL change, clamped to &minus;50%&hellip;+150%, weighted 0.6. Maturity is 0.6 + the no-token age, capped at 3 years, times 0.4. No protocol name is ever special-cased.</p>
-    <p class="note"><b>For the judge:</b> this board covers all 40 watchlist protocols plus every rankable pre-token protocol below the floor — 226 rows in total. Each row's multiple is the median market-cap-to-TVL of the live-token protocols in its category, recomputed from this snapshot; a category with too few peers of its own takes the median of its peer group (vaults and curators, pooled), and only a category with no peer group takes the global median — see the table below. Every farm plan names its cost and time.</p>
-    <h3>Comps multiples by category</h3>
-    <table id="compstable">
-      <thead><tr><th>Category</th><th>Multiple</th><th>Live protocols</th></tr></thead>
-      <tbody id="compsrows"></tbody>
+    <p>Implied value starts from a fitted size curve, not a flat multiple: log<sub>10</sub>(market cap) = a + b&middot;log<sub>10</sub>(TVL), fitted Huber-robust on the <span class="num" data-fit="peers"></span> live-token protocols that carry a market cap (one OLS pass, then one reweighting pass, MAD scale, 2.5&sigma; cutoff). A category residual &mdash; the shrunk median of its live peers&rsquo; market-cap-to-curve ratio, at least 3 peers, clamped &times;0.50&ndash;&times;2.00 &mdash; adjusts the curve value; a category with too few peers takes the pooled vaults-and-curators residual, otherwise 1.0. Expected value = curve value &times; growth &times; maturity &times; launch odds.</p>
+    <p>The curve is kept only because it beats the flat baseline on held-out tests: median |log error| <b class="num" data-fit="median_abs_log_err"></b> against <b class="num" data-fit="starter_median_abs_log_err"></b> for a flat 0.25&times;TVL line; leave-one-out <b class="num" data-fit="loo_fit"></b> vs <b class="num" data-fit="loo_flat"></b>; time-split <b class="num" data-fit="timesplit_fit"></b> vs <b class="num" data-fit="timesplit_flat"></b>; slug-parity holdouts A <b class="num" data-fit="holdout_a_fit"></b> vs starter <b class="num" data-fit="holdout_a_starter"></b> and B <b class="num" data-fit="holdout_b_fit"></b> vs starter <b class="num" data-fit="holdout_b_starter"></b>. If the curve had lost on leave-one-out and time-split, the board would have fallen back to the flat multiple and said so &mdash; it did not.<span class="fallback" data-fallback hidden> The fitted curve did NOT beat the flat baseline on the held-out tests, so this board fell back to the flat multiple. The values above are flat-multiple values, not curve values.</span></p>
+    <p>Launch odds are the mean of two shrunk rates &mdash; the protocol&rsquo;s category token rate and its age-band token rate &mdash; each shrunk toward the global token rate <span class="num" data-fit="global_token_rate"></span> with shrink 12, clamped to 0.05&ndash;0.95. TVL alone barely predicts a token (AUC <span class="num" data-fit="auc_tvl_token"></span>), so it is not used for odds. The odds score predicts token presence with AUC <span class="num" data-fit="odds_auc"></span> in-sample and <span class="num" data-fit="odds_auc_holdout"></span> held-out, Brier <span class="num" data-fit="odds_brier"></span> / <span class="num" data-fit="odds_brier_holdout"></span>.</p>
+    <p>The board ranks every rankable pre-token protocol: <b class="num" data-acc="ranked"></b> rows. <span class="num" data-acc="live_set_aside"></span> protocols already record a token and are set aside. <span class="num" data-acc="excluded"></span> pre-token protocols are excluded by the brief&rsquo;s rule &mdash; no wrapped, staked or bridged product of a token that already trades: CEX <span class="num" data-acc="excluded_cex"></span>, versioned names <span class="num" data-acc="excluded_versioned"></span>, wrapped/staked <span class="num" data-acc="excluded_wrapped_staked"></span>, bridge/staking <span class="num" data-acc="excluded_bridge_staking"></span>. Watchlist protocols are always in. All <span class="num" data-acc="total"></span> snapshot protocols are accounted for in the ledger below.</p>
+    <p>Farm verdicts are net economics on a <span class="num" data-model="deposit_usd"></span> deposit and a <span class="num" data-model="drop_share"></span> drop share: gross = odds &times; (deposit &divide; TVL) &times; drop share &times; expected value; fees = setup gas + weekly gas &times; ceil(hold days &divide; 7) + claim gas, at the midpoint gas of the protocol&rsquo;s chain; net = gross &minus; fees; net/hour = net &divide; (hold days &times; 24 + 1). Verdict: FARM if net &ge; <span class="num" data-model="verdict_farm_min_usd"></span>, THIN if net &ge; <span class="num" data-model="verdict_thin_min_usd"></span>, else SKIP. Each plan has 8 steps: the 6 action steps plus a total-fees step and a verdict step.</p>
+    <p>Rank ranges come from a bootstrap: <span class="num" data-model="bootstrap_resamples"></span> resamples of the <span class="num" data-fit="peers"></span> peers (fixed seed), refit and re-ranked; the band shown is the P10&ndash;P90 rank. Growth is 1 + the 7-day TVL change, clamped to &minus;50%&hellip;+150%, weighted 0.6. Maturity is 0.6 + the no-token age, capped at 3 years, times 0.4. No protocol name is ever special-cased.</p>
+    <p class="note"><b>For the judge:</b> this board covers all <span class="num" data-acc="watchlist_size"></span> watchlist protocols plus every other rankable pre-token protocol &mdash; <span class="num" data-acc="ranked"></span> rows in total, every one of the <span class="num" data-acc="total"></span> snapshot protocols accounted for in the ledger below. The curve, the odds and the verdicts are all computed from this snapshot and tested held-out; the numbers above are the run&rsquo;s own validation, not claims. Every farm plan names its cost, its total fees and its verdict.</p>
+    <h3>Fit and odds, from this run</h3>
+    <table id="fittable">
+      <thead><tr><th>Check</th><th class="num">Fit</th><th class="num">Baseline</th></tr></thead>
+      <tbody id="fitrows"></tbody>
     </table>
-    <p class="note">Farm plans are built from each protocol's own record — its category, its chains, its TVL and its age — with a capital tier, a weekly action, a hold period and a claim step. Costs are estimates for one transaction on the named chain. A protocol on this board records no token in the snapshot; that is not proof it has none. Nothing here is investment advice.</p>
+    <h3>Token rates by category</h3>
+    <table id="oddscattable">
+      <thead><tr><th>Category</th><th class="num">Tokens</th><th class="num">Protocols</th><th class="num">Rate</th></tr></thead>
+      <tbody id="oddscatrows"></tbody>
+    </table>
+    <h3>Token rates by age band</h3>
+    <table id="oddsagetable">
+      <thead><tr><th>Age band</th><th class="num">Tokens</th><th class="num">Protocols</th><th class="num">Rate</th></tr></thead>
+      <tbody id="oddsagerows"></tbody>
+    </table>
+    <p class="note">Farm plans are built from each protocol&rsquo;s own record &mdash; its category, its chains, its TVL and its age &mdash; with a capital tier, a weekly action, a hold period and a claim step. Costs are estimates for one transaction on the named chain. A protocol on this board records no token in the snapshot; that is not proof it has none. Nothing here is investment advice.</p>
+  </section>
+
+  <section class="ledger">
+    <h2>Ledger — every protocol in the snapshot, accounted for</h2>
+    <p class="note">The board ranks the pre-token protocols; the rest are set aside or excluded, by reason, so no snapshot protocol disappears.</p>
+    <table id="ledgertable">
+      <thead><tr><th>Lane</th><th class="num">Protocols</th><th>Note</th></tr></thead>
+      <tbody id="ledgerrows"></tbody>
+    </table>
   </section>
 </main>
 

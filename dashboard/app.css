@@ -44,8 +44,19 @@ td .slug { color: var(--muted); font-size: 12px; display: block; }
 .detail ol { margin: 8px 0 0; padding-left: 22px; }
 .detail li { margin: 8px 0; }
 .detail li b { color: var(--accent2); }
-.live, .method { margin-top: 28px; }
-.live h2, .method h2 { font-size: 20px; margin: 0 0 6px; }
+.integrity { max-width: 1100px; margin: 14px auto 0; padding: 10px 24px; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: var(--radius); font-size: 14px; color: var(--text); }
+.integrity b { color: var(--accent); }
+.integrity span { color: var(--muted); }
+#board th, #board td { padding: 8px 9px; }
+#board td { font-size: 13px; }
+.v-farm { color: var(--up); font-weight: 700; }
+.v-thin { color: var(--accent); font-weight: 700; }
+.v-skip { color: var(--down); font-weight: 700; }
+.fallback { border: 1px solid var(--down); border-radius: 8px; padding: 10px 12px; color: var(--down); font-size: 14px; }
+.method table, .ledger table { margin: 10px 0 18px; }
+.method h3 { font-size: 16px; margin: 20px 0 4px; }
+.live, .method, .ledger { margin-top: 28px; }
+.live h2, .method h2, .ledger h2 { font-size: 20px; margin: 0 0 6px; }
 .note { color: var(--muted); font-size: 13px; }
 .method p { color: var(--text); }
 footer { max-width: 1100px; margin: 0 auto; padding: 0 24px 28px; color: var(--muted); font-size: 13px; }
