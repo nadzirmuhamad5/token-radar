@@ -54,6 +54,15 @@ td .slug { color: var(--muted); font-size: 12px; display: block; }
 .v-skip { color: var(--down); font-weight: 700; }
 .fallback { border: 1px solid var(--down); border-radius: 8px; padding: 10px 12px; color: var(--down); font-size: 14px; }
 .method table, .ledger table { margin: 10px 0 18px; }
+.giants, .farmmatrix { margin-top: 28px; }
+.giants h2, .farmmatrix h2 { font-size: 20px; margin: 0 0 6px; }
+.scatter { width: 100%; height: auto; display: block; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; margin: 10px 0 4px; }
+.scatter .axis { stroke: var(--line); stroke-width: 1; }
+.scatter .tick { fill: var(--muted); font-size: 10px; }
+.scatter .peer { fill: #7fa3c7; opacity: .6; }
+.scatter .curve { stroke: var(--accent2); stroke-width: 2; fill: none; }
+.scatter .sel { fill: var(--accent); stroke: #fff; stroke-width: 1.5; }
+.scatter .lab { fill: var(--muted); font-size: 11px; }
 .method h3 { font-size: 16px; margin: 20px 0 4px; }
 .live, .method, .ledger { margin-top: 28px; }
 .live h2, .method h2, .ledger h2 { font-size: 20px; margin: 0 0 6px; }

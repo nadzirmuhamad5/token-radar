@@ -1,6 +1,6 @@
 // Token Radar — the model: one sealed snapshot in, one ranked board out.
 //
-// Radar-4. The board ranks every protocol on the snapshot's watchlist (the floor, never the
+// Radar-5. The board ranks every protocol on the snapshot's watchlist (the floor, never the
 // ceiling) plus every rankable pre-token protocol, strongest first — no TVL floor on the early
 // radar. A protocol is pre-token when its record carries no token (no market cap, no CoinGecko
 // id, no symbol); live-token protocols are kept apart and shown at the market's own values,
@@ -15,7 +15,7 @@
 //   curve    = 10^(a + b·log10(TVL)) × category_residual     (Huber log-log size curve, § below)
 //   growth   = 1 + clamp(change_7d, -50, 150) / 100 × 0.6
 //   maturity = 0.6 + min(age_days, 1095) / 1095 × 0.4        (age unknown: 365 days)
-//   odds     = mean of the shrunk category and age-band token rates, clamped to [0.05, 0.95]
+//   odds     = the launch odds (§ below: shrunk rates, or the logit when it wins the holdout)
 //   implied  = max(1, round(curve × growth × maturity × odds))
 //
 // The size curve is fitted on the live-token peers that carry a market cap (119 in this
@@ -30,16 +30,37 @@
 // The curve is kept only if it beats the radar-3 flat baseline (category-median mcap/TVL
 // multiple) on BOTH held-out tests — leave-one-out and the time-split — and the run says so in
 // `fit.curve_accepted`. If it does not, the board falls back to the flat multiple for its base
-// values and the dashboard says so honestly. Every validation number the dashboard shows is
-// computed in the run, never hand-set: slug-parity holdout A/B against the 0.25×TVL starter
-// line, leave-one-out curve vs flat, time-split curve vs flat (older→newer and newer→older),
-// and the odds AUC/Brier in-sample and split-half.
+// values and the dashboard says so honestly. Two drift candidates are tried against the
+// current curve — a recency-weighted fit (peers listed on or after the peers' median listing
+// date count double) and a Huber+ridge fit (the slope shrunk 5% by a ridge penalty) — and
+// either replaces the curve only if it beats the current curve on BOTH leave-one-out and the
+// time-split; otherwise the current curve stays and the attempt is recorded in `fit.drift`
+// with accepted=false. Every validation number the dashboard shows is computed in the run,
+// never hand-set: slug-parity holdout A/B against the 0.25×TVL starter line, leave-one-out
+// curve vs flat, time-split curve vs flat (older→newer and newer→older), and the odds
+// AUC/Brier in-sample and split-half. Ablation drops each model term in turn and recomputes
+// the held-out error (the odds term by AUC, the growth and maturity terms on the implied-value
+// LOO error — the curve-only LOO error cannot see them — the baselines are noted in the term
+// strings); two placebo terms must fail to beat the baseline, and `fit.ablation` /
+// `fit.placebo` report all of it, including any term that does not survive.
+//
+// Launch odds are leak-free: a protocol's own record never enters its own category or
+// age-band rate (a pre-token protocol is removed from n, a live one from k and n). The
+// default odds are the mean of the two shrunk rates; a logistic regression on log10(TVL),
+// log age, category (one-hot for the eight largest categories, pooled otherwise), 7-day
+// growth and chain count, fitted by IRLS, replaces them ONLY when its split-half AUC beats
+// the rate odds' split-half AUC — the logit uses raw signals, never the rates, so the leak
+// fix applies to the rate path only. `fit.odds_mode` says which won and by how much.
 //
 // Farm verdicts are net economics on a $1,000 deposit and a 10% drop share: gross is the odds
 // times the pro-rata share of the implied value; fees are setup gas plus one weekly gas per
 // week held plus claim gas, at the chain's numeric gas price; net = gross − fees; FARM needs
-// net ≥ $10, THIN needs net ≥ $0, otherwise SKIP. Rank ranges are P10–P90 ranks over 24
-// bootstrap resamples of the 119 peers (mulberry32, fixed seed 20261207).
+// net ≥ $10, THIN needs net ≥ $0, otherwise SKIP. The board carries the same economics at
+// $100, $1,000 and $10,000 deposits (`farm_tiers`); the $1,000 tier is the board's primary
+// verdict and net. Rank ranges are P10–P90 ranks over 200 bootstrap resamples of the 119
+// peers (mulberry32, fixed seed 20261207); the bands are calibrated by splitting the
+// resamples in halves — bands from the first half, fresh rank draws from the second — and
+// `fit.calibration` reports the coverage honestly, even when it is far from 80%.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -111,12 +132,12 @@ export const MODEL: ModelConstants = {
   deposit_usd: 1000,
   drop_share: 0.1,
   farm_net_threshold: 10,
-  bootstrap_resamples: 24,
+  bootstrap_resamples: 200,
   bootstrap_seed: 20261207,
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-4';
+export const MODEL_VERSION = 'radar-5';
 
 /** Peer groups: categories that price the same economic function — a vault that deploys capital
  * for yield — pooled when no single one has enough live-token peers in this snapshot. The
@@ -156,6 +177,16 @@ export interface FarmStep {
 /** A farm verdict: FARM nets at least $10, THIN nets at least $0, SKIP loses money. */
 export type Verdict = 'FARM' | 'THIN' | 'SKIP';
 
+/** One deposit tier's farm economics: the same fees and thresholds, only the deposit changes. */
+export interface FarmTier {
+  deposit_usd: number;
+  net_usd: number;
+  verdict: Verdict;
+}
+
+/** The deposits the board prices every row at; the $1,000 tier is the primary verdict. */
+export const FARM_TIER_DEPOSITS = [100, 1000, 10000];
+
 /** One row of board.json: the ranked board's row. */
 export interface BoardRow {
   rank: number;
@@ -177,6 +208,7 @@ export interface BoardRow {
   verdict: Verdict;
   net_usd: number;
   net_per_hour_usd: number;
+  farm_tiers: FarmTier[];
   rank_low: number;
   rank_high: number;
   model: {
@@ -211,6 +243,7 @@ export interface RadarRow {
   verdict: Verdict;
   net_usd: number;
   net_per_hour_usd: number;
+  farm_tiers: FarmTier[];
   rank_low: number;
   rank_high: number;
   curve_a: number;
@@ -248,6 +281,57 @@ export interface OddsAgeEntry {
   rate: number;
 }
 
+/** One ablation row: the term dropped, the held-out error without it, and whether it helps.
+ * The curve and residual rows are measured against the curve-only LOO error (`loo_fit`); the
+ * odds row is an AUC, not a LOO error, and the growth/maturity rows are measured on the
+ * implied-value LOO error — the term string says which baseline each row uses. */
+export interface AblationEntry {
+  term: string;
+  loo_without: number;
+  delta: number;
+  survives: boolean;
+}
+
+/** One placebo row: a term that must NOT beat the baseline. */
+export interface PlaceboEntry {
+  term: string;
+  loo_with: number;
+  baseline: number;
+  rejected: boolean;
+}
+
+/** Which odds the board uses, and the head-to-head numbers behind the choice. */
+export interface OddsMode {
+  mode: 'rate' | 'logit';
+  rate_auc_holdout: number;
+  logit_auc: number;
+  logit_brier: number;
+  logit_auc_holdout: number;
+  logit_auc_holdout_a: number;
+  logit_auc_holdout_b: number;
+}
+
+/** The bootstrap band calibration: held-out coverage of the P10–P90 rank bands. */
+export interface Calibration {
+  coverage_p10_p90: number;
+  n: number;
+  band: string;
+}
+
+/** One drift candidate: the curve variant tried, and whether it won on both held-out tests. */
+export interface DriftEntry {
+  name: string;
+  loo: number;
+  timesplit: number;
+  accepted: boolean;
+}
+
+/** The sensitivity report: FARM counts by threshold, and rate-odds AUC by shrink. */
+export interface Sensitivity {
+  farm_counts_by_threshold: { threshold_usd: number; farm_count: number }[];
+  odds_auc_by_shrink: { shrink: number; auc_holdout: number }[];
+}
+
 /** The curve fit and every held-out number the run computed, in log10 error unless named. */
 export interface FitReport {
   peers: number;
@@ -278,6 +362,12 @@ export interface FitReport {
   odds_auc_holdout_b: number;
   odds_brier_holdout_b: number;
   curve_accepted: boolean;
+  ablation: AblationEntry[];
+  placebo: PlaceboEntry[];
+  odds_mode: OddsMode;
+  calibration: Calibration;
+  drift: DriftEntry[];
+  sensitivity: Sensitivity;
 }
 
 /** The 758-protocol ledger: every protocol accounted for, by lane and by exclusion reason. */
@@ -307,6 +397,7 @@ export interface RadarData {
   fit: FitReport;
   accounting: Accounting;
   odds_tables: { by_category: OddsTableEntry[]; by_age: OddsAgeEntry[] };
+  fit_peers: { slug: string; tvl_usd: number; mcap_usd: number }[];
   rows: RadarRow[];
   live: LiveRow[];
 }
@@ -405,25 +496,48 @@ function wls(xs: number[], ys: number[], ws: number[]): { a: number; b: number }
   return { a: my - b * mx, b };
 }
 
+/** Weighted least squares with a ridge penalty on the slope: b = Sxy / (Sxx·(1 + ridgeFrac)). */
+function wlsRidge(xs: number[], ys: number[], ws: number[], ridgeFrac: number): { a: number; b: number } {
+  const wsum = ws.reduce((s, v) => s + v, 0);
+  const mx = xs.reduce((s, v, i) => s + ws[i]! * v, 0) / wsum;
+  const my = ys.reduce((s, v, i) => s + ws[i]! * v, 0) / wsum;
+  let sxx = 0;
+  let sxy = 0;
+  for (let i = 0; i < xs.length; i++) {
+    sxx += ws[i]! * (xs[i]! - mx) ** 2;
+    sxy += ws[i]! * (xs[i]! - mx) * (ys[i]! - my);
+  }
+  const b = sxx === 0 ? 0 : sxy / (sxx * (1 + ridgeFrac));
+  return { a: my - b * mx, b };
+}
+
 /**
  * The Huber-robust size curve on the peers: OLS on log10(TVL) → log10(mcap), then one
  * reweighting pass with Huber weights at cutoff × MAD scale (σ = 1.4826 × median |residual −
- * median residual|); a zero or non-finite scale keeps the OLS fit.
+ * median residual|); a zero or non-finite scale keeps the OLS fit. `opts.weights` multiplies
+ * every pass (the recency-weighted drift candidate); `opts.ridgeFrac` shrinks the slope of
+ * the final weighted fit by 1/(1 + ridgeFrac) (the Huber+ridge drift candidate).
  */
-export function huberFit(peers: SnapshotProtocol[], model: ModelConstants = MODEL): { a: number; b: number } {
+export function huberFit(
+  peers: SnapshotProtocol[],
+  model: ModelConstants = MODEL,
+  opts: { weights?: number[]; ridgeFrac?: number } = {},
+): { a: number; b: number } {
   const xs = peers.map((p) => Math.log10(p.tvl_usd));
   const ys = peers.map((p) => Math.log10(p.mcap_usd!));
-  const first = ols(xs, ys);
+  const first = opts.weights !== undefined ? wls(xs, ys, opts.weights) : ols(xs, ys);
   const residuals = xs.map((x, i) => ys[i]! - (first.a + first.b * x));
   const med = median(residuals) ?? 0;
   const mad = median(residuals.map((r) => Math.abs(r - med))) ?? 0;
   const sigma = 1.4826 * mad;
   if (!Number.isFinite(sigma) || sigma <= 0) return first;
   const cutoff = model.huber_cutoff * sigma;
-  const weights = residuals.map((r) => {
+  const weights = residuals.map((r, i) => {
     const ar = Math.abs(r);
-    return ar <= cutoff ? 1 : cutoff / ar;
+    const huber = ar <= cutoff ? 1 : cutoff / ar;
+    return huber * (opts.weights?.[i] ?? 1);
   });
+  if (opts.ridgeFrac !== undefined && opts.ridgeFrac > 0) return wlsRidge(xs, ys, weights, opts.ridgeFrac);
   return wls(xs, ys, weights);
 }
 
@@ -629,19 +743,40 @@ function shrunkRate(k: number, n: number, prior: number, shrink: number): number
  * A protocol's launch odds from the odds tables: the mean of its shrunk category rate and its
  * shrunk age-band rate, each shrunk toward the global token rate, clamped to [odds_floor,
  * odds_cap]. A category or band absent from the tables contributes the prior alone.
+ *
+ * Leak-free (radar-5): the protocol's own record never enters its own rates — `self` says
+ * what to remove from the counts before shrinking. A pre-token protocol counts in n but not
+ * k, so only n drops by one; a live protocol counts in both, so k and n both drop by one;
+ * 'none' removes nothing (the protocol is not in the tables, as in a split-half holdout).
  */
+export type OddsSelf = 'pre-token' | 'live' | 'none';
+
 export function oddsFor(
   category: string | null,
   age: number | null,
   tables: { by_category: OddsTableEntry[]; by_age: OddsAgeEntry[]; global_rate: number },
   model: ModelConstants = MODEL,
+  self: OddsSelf = 'pre-token',
 ): number {
   const prior = tables.global_rate;
   const cat = tables.by_category.find((e) => e.category === (category ?? 'Unknown'));
-  const catRate = shrunkRate(cat?.k ?? 0, cat?.n ?? 0, prior, model.odds_shrink);
+  let catK = cat?.k ?? 0;
+  let catN = cat?.n ?? 0;
   const band = ageBand(age);
   const ageEntry = tables.by_age.find((e) => e.band === band);
-  const ageRate = shrunkRate(ageEntry?.k ?? 0, ageEntry?.n ?? 0, prior, model.odds_shrink);
+  let ageK = ageEntry?.k ?? 0;
+  let ageN = ageEntry?.n ?? 0;
+  if (self === 'pre-token') {
+    catN = Math.max(0, catN - 1);
+    ageN = Math.max(0, ageN - 1);
+  } else if (self === 'live') {
+    catK = Math.max(0, catK - 1);
+    catN = Math.max(0, catN - 1);
+    ageK = Math.max(0, ageK - 1);
+    ageN = Math.max(0, ageN - 1);
+  }
+  const catRate = shrunkRate(catK, catN, prior, model.odds_shrink);
+  const ageRate = shrunkRate(ageK, ageN, prior, model.odds_shrink);
   const odds = (catRate + ageRate) / 2;
   return Math.min(model.odds_cap, Math.max(model.odds_floor, odds));
 }
@@ -703,6 +838,139 @@ export function aucAndBrier(scores: number[], labels: number[]): { auc: number; 
   }
   const auc = nPos === 0 || nNeg === 0 ? 0.5 : (posRankSum - (nPos * (nPos + 1)) / 2) / (nPos * nNeg);
   return { auc, brier: n === 0 ? 0 : brierSum / n };
+}
+
+/** The logit odds model: logistic regression for token presence, fitted by IRLS. */
+export interface LogitModel {
+  beta: number[];
+  categories: string[];
+  means: number[];
+  stds: number[];
+}
+
+/** How many of the largest categories the logit one-hots; the rest pool into the reference. */
+const LOGIT_TOP_CATEGORIES = 8;
+
+/** Solve A·x = b by Gaussian elimination with partial pivoting (small, dense, deterministic). */
+function solveLinear(aIn: number[][], bIn: number[]): number[] {
+  const n = bIn.length;
+  const a = aIn.map((row) => [...row]);
+  const b = [...bIn];
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    for (let r = col + 1; r < n; r++) if (Math.abs(a[r]![col]) > Math.abs(a[pivot]![col])) pivot = r;
+    if (pivot !== col) {
+      [a[col], a[pivot]] = [a[pivot]!, a[col]!];
+      [b[col], b[pivot]] = [b[pivot]!, b[col]!];
+    }
+    const diag = a[col]![col];
+    if (diag === 0) continue;
+    for (let r = col + 1; r < n; r++) {
+      const factor = a[r]![col] / diag;
+      if (factor === 0) continue;
+      for (let c = col; c < n; c++) a[r]![c] -= factor * a[col]![c];
+      b[r]! -= factor * b[col]!;
+    }
+  }
+  const x = new Array<number>(n).fill(0);
+  for (let r = n - 1; r >= 0; r--) {
+    let sum = b[r]!;
+    for (let c = r + 1; c < n; c++) sum -= a[r]![c] * x[c]!;
+    x[r] = a[r]![r] === 0 ? 0 : sum / a[r]![r];
+  }
+  return x;
+}
+
+/**
+ * The logit's raw signals for one protocol: log10(TVL), log10(age in days + 1, unknown age
+ * 365 days), the clamped 7-day growth as a fraction, and the chain count. Raw signals only —
+ * never the category or age-band rates, so the leak fix of the rate path does not apply here.
+ */
+function logitRawSignals(p: SnapshotProtocol, asOf: string, model: ModelConstants = MODEL): number[] {
+  const age = ageDays(asOf, p.listed_at) ?? model.unknown_age_days;
+  return [
+    Math.log10(Math.max(p.tvl_usd, 1)),
+    Math.log10(age + 1),
+    growthOf(p.change_7d, model).growthPct / 100,
+    p.chains.length,
+  ];
+}
+
+/** The largest categories of a protocol set, by count then name, for the logit's one-hots. */
+function topCategories(protocols: SnapshotProtocol[]): string[] {
+  const counts = new Map<string, number>();
+  for (const p of protocols) {
+    const key = p.category ?? 'Unknown';
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0))
+    .slice(0, LOGIT_TOP_CATEGORIES)
+    .map(([category]) => category);
+}
+
+/** One protocol's logit design row: intercept, four standardised signals, category one-hots. */
+function logitDesignRow(p: SnapshotProtocol, asOf: string, m: LogitModel, model: ModelConstants = MODEL): number[] {
+  const raw = logitRawSignals(p, asOf, model);
+  const row: number[] = [1];
+  for (let i = 0; i < raw.length; i++) row.push((raw[i]! - m.means[i]!) / m.stds[i]!);
+  for (const category of m.categories) row.push((p.category ?? 'Unknown') === category ? 1 : 0);
+  return row;
+}
+
+/**
+ * Fit the logit odds by IRLS: 50 fixed iterations from β = (logit(prior), 0, …), a 1e-4 ridge
+ * on every slope (never the intercept), no randomness anywhere. Deterministic by construction.
+ */
+export function fitLogit(train: SnapshotProtocol[], asOf: string, model: ModelConstants = MODEL): LogitModel {
+  const categories = topCategories(train);
+  const raw = train.map((p) => logitRawSignals(p, asOf, model));
+  const means: number[] = [];
+  const stds: number[] = [];
+  for (let j = 0; j < 4; j++) {
+    const col = raw.map((r) => r[j]!);
+    const mean = col.reduce((s, v) => s + v, 0) / col.length;
+    const variance = col.reduce((s, v) => s + (v - mean) ** 2, 0) / col.length;
+    means.push(mean);
+    const sd = Math.sqrt(variance);
+    stds.push(sd > 0 && Number.isFinite(sd) ? sd : 1);
+  }
+  const m: LogitModel = { beta: [], categories, means, stds };
+  const labels = train.map((p) => (isPreToken(p) ? 0 : 1));
+  const prior = labels.reduce<number>((s, v) => s + v, 0) / labels.length;
+  const rows = train.map((p) => logitDesignRow(p, asOf, m, model));
+  const d = rows[0]!.length;
+  let beta = new Array<number>(d).fill(0);
+  beta[0] = Math.log(Math.max(prior, 1e-6) / Math.max(1 - prior, 1e-6));
+  const ridge = 1e-4;
+  for (let it = 0; it < 50; it++) {
+    const a: number[][] = Array.from({ length: d }, () => new Array<number>(d).fill(0));
+    const c = new Array<number>(d).fill(0);
+    for (let i = 0; i < rows.length; i++) {
+      const xi = rows[i]!;
+      const eta = xi.reduce((s, v, j) => s + v * beta[j]!, 0);
+      let prob = 1 / (1 + Math.exp(-eta));
+      prob = Math.min(1 - 1e-6, Math.max(1e-6, prob));
+      const w = Math.max(prob * (1 - prob), 1e-6);
+      const z = eta + (labels[i]! - prob) / w;
+      for (let j = 0; j < d; j++) {
+        c[j]! += w * z * xi[j]!;
+        for (let k = 0; k < d; k++) a[j]![k]! += w * xi[j]! * xi[k]!;
+      }
+    }
+    for (let j = 1; j < d; j++) a[j]![j]! += ridge;
+    beta = solveLinear(a, c);
+  }
+  m.beta = beta;
+  return m;
+}
+
+/** One protocol's logit odds: the fitted probability, clamped to the model's odds bounds. */
+export function logitOdds(m: LogitModel, p: SnapshotProtocol, asOf: string, model: ModelConstants = MODEL): number {
+  const row = logitDesignRow(p, asOf, m, model);
+  const eta = row.reduce((s, v, j) => s + v * m.beta[j]!, 0);
+  const prob = 1 / (1 + Math.exp(-eta));
+  return Math.min(model.odds_cap, Math.max(model.odds_floor, prob));
 }
 
 /** A deterministic PRNG (mulberry32) for the bootstrap: the same seed, the same resamples. */
@@ -836,7 +1104,7 @@ function money(n: number, decimals = 2): string {
   return n < 0 ? `-$${v}` : `$${v}`;
 }
 
-/** A row's farm economics: pro-rata drop value minus gas, on a $1,000 deposit and a 10% drop share. */
+/** A row's farm economics: pro-rata drop value minus gas, on a deposit (default $1,000) and a 10% drop share. */
 export interface FarmEconomics {
   holdDays: number;
   weeks: number;
@@ -848,12 +1116,12 @@ export interface FarmEconomics {
   verdict: Verdict;
 }
 
-export function farmEconomics(p: SnapshotProtocol, age: number | null, odds: number, implied: number, model: ModelConstants = MODEL): FarmEconomics {
+export function farmEconomics(p: SnapshotProtocol, age: number | null, odds: number, implied: number, model: ModelConstants = MODEL, depositUsd: number = model.deposit_usd): FarmEconomics {
   const gasPerTx = gasNumeric(chainOf(p));
   const holdDays = holdDaysFor(age);
   const weeks = Math.ceil(holdDays / 7);
   const totalFees = gasPerTx * (1 + weeks + 1);
-  const gross = odds * (model.deposit_usd / p.tvl_usd) * model.drop_share * implied;
+  const gross = odds * (depositUsd / p.tvl_usd) * model.drop_share * implied;
   const net = gross - totalFees;
   const netPerHour = net / (holdDays * 24 + 1);
   const verdict: Verdict = net >= model.farm_net_threshold ? 'FARM' : net >= 0 ? 'THIN' : 'SKIP';
@@ -961,6 +1229,7 @@ export function radarRow(row: BoardRow): RadarRow {
     verdict: row.verdict,
     net_usd: row.net_usd,
     net_per_hour_usd: row.net_per_hour_usd,
+    farm_tiers: row.farm_tiers,
     rank_low: row.rank_low,
     rank_high: row.rank_high,
     curve_a: row.model.curve_a,
@@ -972,6 +1241,129 @@ export function radarRow(row: BoardRow): RadarRow {
   };
 }
 
+/** A curve fit function: peers in, (a, b) out. The current Huber fit and the drift candidates. */
+export type CurveFitFn = (train: SnapshotProtocol[]) => { a: number; b: number };
+
+/** The full curve validation for one fit function: holdout, LOO and time-split, curve vs flat. */
+export interface CurveValidation {
+  a: number;
+  b: number;
+  median_abs_log_err: number;
+  loo_fit: number;
+  loo_flat: number;
+  timesplit_fit: number;
+  timesplit_flat: number;
+  timesplit_forward_fit: number;
+  timesplit_forward_flat: number;
+  timesplit_reverse_fit: number;
+  timesplit_reverse_flat: number;
+  holdout_a_fit: number;
+  holdout_a_starter: number;
+  holdout_b_fit: number;
+  holdout_b_starter: number;
+  starter_median_abs_log_err: number;
+}
+
+/**
+ * The whole curve validation for one fit function, on the same peers: slug-parity holdout
+ * against the 0.25×TVL starter line, leave-one-out curve vs flat, and the time-split
+ * (older→newer and newer→older) curve vs flat. The current Huber fit must reproduce the
+ * radar-4 numbers exactly through this helper.
+ */
+export function validateCurveFit(fitFn: CurveFitFn, peers: SnapshotProtocol[], model: ModelConstants = MODEL): CurveValidation {
+  const full = fitFn(peers);
+  const residuals = residualTable(peers, full.a, full.b, model);
+  const inSampleMedianAbsLogErr = medianAbsLogErr(peers, (p) => curvePredict(p, full.a, full.b, residuals));
+  const starterMedianAbsLogErr = medianAbsLogErr(peers, starterPredict);
+
+  // Slug-parity holdout: fit on half, median |log err| on the other half, vs the starter line.
+  const bySlugSorted = [...peers].sort((x, y) => (x.slug < y.slug ? -1 : x.slug > y.slug ? 1 : 0));
+  const halfA = bySlugSorted.filter((_, i) => i % 2 === 0);
+  const halfB = bySlugSorted.filter((_, i) => i % 2 === 1);
+  const holdout = (train: SnapshotProtocol[], test: SnapshotProtocol[]): { fitErr: number; starterErr: number } => {
+    const f = fitFn(train);
+    const r = residualTable(train, f.a, f.b, model);
+    return {
+      fitErr: medianAbsLogErr(test, (p) => curvePredict(p, f.a, f.b, r)),
+      starterErr: medianAbsLogErr(test, starterPredict),
+    };
+  };
+  const holdoutA = holdout(halfA, halfB);
+  const holdoutB = holdout(halfB, halfA);
+
+  // Leave-one-out over the peers, curve vs flat.
+  const looFitErrs: number[] = [];
+  const looFlatErrs: number[] = [];
+  for (let i = 0; i < peers.length; i++) {
+    const train = peers.filter((_, j) => j !== i);
+    const left = peers[i]!;
+    const f = fitFn(train);
+    const r = residualTable(train, f.a, f.b, model);
+    const flat = compsTableForPeers(train, model);
+    looFitErrs.push(Math.abs(Math.log10(left.mcap_usd!) - Math.log10(curvePredict(left, f.a, f.b, r))));
+    looFlatErrs.push(Math.abs(Math.log10(left.mcap_usd!) - Math.log10(flatPredict(left, flat))));
+  }
+  const looFit = median(looFitErrs) ?? 0;
+  const looFlat = median(looFlatErrs) ?? 0;
+
+  // Time-split: older half trains and newer tests, then the reverse. Peers with no listed
+  // date sort last, as the newest; the split is at the half mark.
+  const byDate = [...peers].sort((x, y) => {
+    const dx = x.listed_at ?? '9999-99-99';
+    const dy = y.listed_at ?? '9999-99-99';
+    return dx < dy ? -1 : dx > dy ? 1 : x.slug < y.slug ? -1 : x.slug > y.slug ? 1 : 0;
+  });
+  const mid = Math.floor(byDate.length / 2);
+  const older = byDate.slice(0, mid);
+  const newer = byDate.slice(mid);
+  const timeSplit = (train: SnapshotProtocol[], test: SnapshotProtocol[]): { fitErr: number; flatErr: number } => {
+    const f = fitFn(train);
+    const r = residualTable(train, f.a, f.b, model);
+    const flat = compsTableForPeers(train, model);
+    return {
+      fitErr: medianAbsLogErr(test, (p) => curvePredict(p, f.a, f.b, r)),
+      flatErr: medianAbsLogErr(test, (p) => flatPredict(p, flat)),
+    };
+  };
+  const forward = timeSplit(older, newer);
+  const reverse = timeSplit(newer, older);
+  return {
+    a: full.a,
+    b: full.b,
+    median_abs_log_err: inSampleMedianAbsLogErr,
+    loo_fit: looFit,
+    loo_flat: looFlat,
+    timesplit_fit: (forward.fitErr + reverse.fitErr) / 2,
+    timesplit_flat: (forward.flatErr + reverse.flatErr) / 2,
+    timesplit_forward_fit: forward.fitErr,
+    timesplit_forward_flat: forward.flatErr,
+    timesplit_reverse_fit: reverse.fitErr,
+    timesplit_reverse_flat: reverse.flatErr,
+    holdout_a_fit: holdoutA.fitErr,
+    holdout_a_starter: holdoutA.starterErr,
+    holdout_b_fit: holdoutB.fitErr,
+    holdout_b_starter: holdoutB.starterErr,
+    starter_median_abs_log_err: starterMedianAbsLogErr,
+  };
+}
+
+/**
+ * Recency weights for the drift candidate: a peer listed on or after the peers' median
+ * listing date counts double; older peers count once; undated peers count double (they sort
+ * as the newest in the time-split, so the weight agrees with the split). One defensible
+ * form, stated here: the newer half ×2.
+ */
+export function recencyWeightsFor(peers: SnapshotProtocol[]): Map<string, number> {
+  const dates = peers
+    .map((p) => p.listed_at)
+    .filter((d): d is string => d !== null)
+    .sort();
+  const medianDate = dates.length === 0 ? '9999-99-99' : dates[Math.floor(dates.length / 2)]!;
+  const out = new Map<string, number>();
+  for (const p of peers) out.set(p.slug, p.listed_at === null || p.listed_at >= medianDate ? 2 : 1);
+  return out;
+}
+
 /**
  * Score the chosen protocols under one base-value function: curve_value is the fitted curve
  * (or, on fallback, the flat multiple), implied is curve × growth × maturity × odds.
@@ -979,7 +1371,7 @@ export function radarRow(row: BoardRow): RadarRow {
 function scoreRows(
   chosen: SnapshotProtocol[],
   snapshot: Snapshot,
-  tables: { by_category: OddsTableEntry[]; by_age: OddsAgeEntry[]; global_rate: number },
+  odds: (p: SnapshotProtocol, age: number | null) => number,
   baseValue: (p: SnapshotProtocol) => { value: number; a: number; b: number; residual: number; residualN: number; residualScope: string },
   model: ModelConstants,
 ): ScoredRow[] {
@@ -988,8 +1380,8 @@ function scoreRows(
     const base = baseValue(p);
     const { growthPct, growthMult } = growthOf(p.change_7d, model);
     const maturityMult = maturityOf(age, model);
-    const odds = oddsFor(p.category, age, tables, model);
-    const implied = Math.max(1, Math.round(base.value * growthMult * maturityMult * odds));
+    const oddsValue = odds(p, age);
+    const implied = Math.max(1, Math.round(base.value * growthMult * maturityMult * oddsValue));
     return {
       p,
       age,
@@ -1002,7 +1394,7 @@ function scoreRows(
       growthPct,
       growthMult,
       maturityMult,
-      odds,
+      odds: oddsValue,
       implied,
     };
   });
@@ -1019,120 +1411,157 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const peers = peersOf(snapshot);
   const tables = oddsTablesFor(snapshot.protocols, snapshot.as_of);
 
-  // --- the fitted curve and its flat baseline, on the same peers ---
-  const fit = huberFit(peers, model);
+  // --- the fitted curve, its drift candidates, and the flat baseline, on the same peers ---
+  const currentFit: CurveFitFn = (train) => huberFit(train, model);
+  const currentValidation = validateCurveFit(currentFit, peers, model);
+  const recencyWeights = recencyWeightsFor(peers);
+  const recencyFit: CurveFitFn = (train) => huberFit(train, model, { weights: train.map((p) => recencyWeights.get(p.slug) ?? 1) });
+  const ridgeFit: CurveFitFn = (train) => huberFit(train, model, { ridgeFrac: 0.05 });
+  const driftCandidates: { name: string; fitFn: CurveFitFn; validation: CurveValidation }[] = [
+    { name: 'recency-weighted', fitFn: recencyFit, validation: validateCurveFit(recencyFit, peers, model) },
+    { name: 'Huber+ridge', fitFn: ridgeFit, validation: validateCurveFit(ridgeFit, peers, model) },
+  ];
+  // A candidate replaces the curve only if it beats the current curve on BOTH leave-one-out
+  // and the time-split; if several win, the lowest LOO wins. Otherwise the current curve stays.
+  const driftWinners = driftCandidates
+    .filter((c) => c.validation.loo_fit < currentValidation.loo_fit && c.validation.timesplit_fit < currentValidation.timesplit_fit)
+    .sort((x, y) => x.validation.loo_fit - y.validation.loo_fit || x.validation.timesplit_fit - y.validation.timesplit_fit);
+  const chosenCandidate = driftWinners.length > 0 ? driftWinners[0]! : null;
+  const chosenFit = chosenCandidate === null ? currentFit : chosenCandidate.fitFn;
+  const chosenValidation = chosenCandidate === null ? currentValidation : chosenCandidate.validation;
+  const drift: DriftEntry[] = driftCandidates.map((c) => ({
+    name: c.name,
+    loo: c.validation.loo_fit,
+    timesplit: c.validation.timesplit_fit,
+    accepted: c.validation.loo_fit < currentValidation.loo_fit && c.validation.timesplit_fit < currentValidation.timesplit_fit,
+  }));
+  const fit = { a: chosenValidation.a, b: chosenValidation.b };
   const residuals = residualTable(peers, fit.a, fit.b, model);
   const flatTable = compsTableForPeers(peers, model);
+  const curveAccepted = chosenValidation.loo_fit < chosenValidation.loo_flat && chosenValidation.timesplit_fit < chosenValidation.timesplit_flat;
+  const looFit = chosenValidation.loo_fit;
+  const looFlat = chosenValidation.loo_flat;
 
-  // --- validation (a): slug-parity holdout, curve vs the 0.25×TVL starter line ---
-  const bySlugSorted = [...peers].sort((x, y) => (x.slug < y.slug ? -1 : x.slug > y.slug ? 1 : 0));
-  const halfA = bySlugSorted.filter((_, i) => i % 2 === 0);
-  const halfB = bySlugSorted.filter((_, i) => i % 2 === 1);
-  const holdout = (train: SnapshotProtocol[], test: SnapshotProtocol[]): { fitErr: number; starterErr: number } => {
-    const f = huberFit(train, model);
-    const r = residualTable(train, f.a, f.b, model);
-    return {
-      fitErr: medianAbsLogErr(test, (p) => curvePredict(p, f.a, f.b, r)),
-      starterErr: medianAbsLogErr(test, starterPredict),
-    };
-  };
-  const holdoutA = holdout(halfA, halfB);
-  const holdoutB = holdout(halfB, halfA);
-
-  // --- validation (b): leave-one-out over the peers, curve vs flat ---
-  const looFitErrs: number[] = [];
-  const looFlatErrs: number[] = [];
-  for (let i = 0; i < peers.length; i++) {
-    const train = peers.filter((_, j) => j !== i);
-    const left = peers[i]!;
-    const f = huberFit(train, model);
-    const r = residualTable(train, f.a, f.b, model);
-    const flat = compsTableForPeers(train, model);
-    looFitErrs.push(Math.abs(Math.log10(left.mcap_usd!) - Math.log10(curvePredict(left, f.a, f.b, r))));
-    looFlatErrs.push(Math.abs(Math.log10(left.mcap_usd!) - Math.log10(flatPredict(left, flat))));
-  }
-  const looFit = median(looFitErrs) ?? 0;
-  const looFlat = median(looFlatErrs) ?? 0;
-
-  // --- validation (c): time-split, older half trains and newer tests, then the reverse ---
-  // Peers with no listed date sort last, as the newest; the split is at the half mark.
-  const byDate = [...peers].sort((x, y) => {
-    const dx = x.listed_at ?? '9999-99-99';
-    const dy = y.listed_at ?? '9999-99-99';
-    return dx < dy ? -1 : dx > dy ? 1 : x.slug < y.slug ? -1 : x.slug > y.slug ? 1 : 0;
-  });
-  const mid = Math.floor(byDate.length / 2);
-  const older = byDate.slice(0, mid);
-  const newer = byDate.slice(mid);
-  const timeSplit = (train: SnapshotProtocol[], test: SnapshotProtocol[]): { fitErr: number; flatErr: number } => {
-    const f = huberFit(train, model);
-    const r = residualTable(train, f.a, f.b, model);
-    const flat = compsTableForPeers(train, model);
-    return {
-      fitErr: medianAbsLogErr(test, (p) => curvePredict(p, f.a, f.b, r)),
-      flatErr: medianAbsLogErr(test, (p) => flatPredict(p, flat)),
-    };
-  };
-  const forward = timeSplit(older, newer);
-  const reverse = timeSplit(newer, older);
-  const timesplitFit = (forward.fitErr + reverse.fitErr) / 2;
-  const timesplitFlat = (forward.flatErr + reverse.flatErr) / 2;
-
-  // --- in-sample fit numbers ---
-  const inSampleMedianAbsLogErr = medianAbsLogErr(peers, (p) => curvePredict(p, fit.a, fit.b, residuals));
-  const starterMedianAbsLogErr = medianAbsLogErr(peers, starterPredict);
-
-  // --- odds validation: TVL alone as a predictor, then the odds, in-sample and split-half ---
+  // --- odds validation: TVL alone, then the leak-free rate odds, then the logit ---
   const allSorted = [...snapshot.protocols].sort((x, y) => (x.slug < y.slug ? -1 : x.slug > y.slug ? 1 : 0));
   const tokenLabels = allSorted.map((p) => (isPreToken(p) ? 0 : 1));
   const aucTvl = aucAndBrier(
     allSorted.map((p) => p.tvl_usd),
     tokenLabels,
   ).auc;
-  const oddsScores = allSorted.map((p) => oddsFor(p.category, ageDays(snapshot.as_of, p.listed_at), tables, model));
-  const oddsInSample = aucAndBrier(oddsScores, tokenLabels);
+  const rateScores = allSorted.map((p) =>
+    oddsFor(p.category, ageDays(snapshot.as_of, p.listed_at), tables, model, isPreToken(p) ? 'pre-token' : 'live'),
+  );
+  const rateInSample = aucAndBrier(rateScores, tokenLabels);
   const oddsHalfA = allSorted.filter((_, i) => i % 2 === 0);
   const oddsHalfB = allSorted.filter((_, i) => i % 2 === 1);
-  const oddsHoldout = (train: SnapshotProtocol[], test: SnapshotProtocol[]): { auc: number; brier: number } => {
+  const rateHoldout = (train: SnapshotProtocol[], test: SnapshotProtocol[], shrink: number): { auc: number; brier: number } => {
     const t = oddsTablesFor(train, snapshot.as_of);
-    const scores = test.map((p) => oddsFor(p.category, ageDays(snapshot.as_of, p.listed_at), t, model));
+    const m = { ...model, odds_shrink: shrink };
+    const scores = test.map((p) => oddsFor(p.category, ageDays(snapshot.as_of, p.listed_at), t, m, 'none'));
     return aucAndBrier(scores, test.map((p) => (isPreToken(p) ? 0 : 1)));
   };
-  const oddsHoldoutA = oddsHoldout(oddsHalfA, oddsHalfB);
-  const oddsHoldoutB = oddsHoldout(oddsHalfB, oddsHalfA);
-
-  const curveAccepted = looFit < looFlat && timesplitFit < timesplitFlat;
-
-  const fitReport: FitReport = {
-    peers: peers.length,
-    a: fit.a,
-    b: fit.b,
-    median_abs_log_err: inSampleMedianAbsLogErr,
-    loo_fit: looFit,
-    loo_flat: looFlat,
-    timesplit_fit: timesplitFit,
-    timesplit_flat: timesplitFlat,
-    timesplit_forward_fit: forward.fitErr,
-    timesplit_forward_flat: forward.flatErr,
-    timesplit_reverse_fit: reverse.fitErr,
-    timesplit_reverse_flat: reverse.flatErr,
-    holdout_a_fit: holdoutA.fitErr,
-    holdout_a_starter: holdoutA.starterErr,
-    holdout_b_fit: holdoutB.fitErr,
-    holdout_b_starter: holdoutB.starterErr,
-    starter_median_abs_log_err: starterMedianAbsLogErr,
-    auc_tvl_token: aucTvl,
-    global_token_rate: tables.global_rate,
-    odds_auc: oddsInSample.auc,
-    odds_brier: oddsInSample.brier,
-    odds_auc_holdout: (oddsHoldoutA.auc + oddsHoldoutB.auc) / 2,
-    odds_brier_holdout: (oddsHoldoutA.brier + oddsHoldoutB.brier) / 2,
-    odds_auc_holdout_a: oddsHoldoutA.auc,
-    odds_brier_holdout_a: oddsHoldoutA.brier,
-    odds_auc_holdout_b: oddsHoldoutB.auc,
-    odds_brier_holdout_b: oddsHoldoutB.brier,
-    curve_accepted: curveAccepted,
+  const rateHoldoutA = rateHoldout(oddsHalfA, oddsHalfB, model.odds_shrink);
+  const rateHoldoutB = rateHoldout(oddsHalfB, oddsHalfA, model.odds_shrink);
+  const rateHoldoutMean = (rateHoldoutA.auc + rateHoldoutB.auc) / 2;
+  const rateBrierHoldoutMean = (rateHoldoutA.brier + rateHoldoutB.brier) / 2;
+  const logitFull = fitLogit(allSorted, snapshot.as_of, model);
+  const logitScores = allSorted.map((p) => logitOdds(logitFull, p, snapshot.as_of, model));
+  const logitInSample = aucAndBrier(logitScores, tokenLabels);
+  const logitHoldout = (train: SnapshotProtocol[], test: SnapshotProtocol[]): { auc: number; brier: number } => {
+    const m = fitLogit(train, snapshot.as_of, model);
+    const scores = test.map((p) => logitOdds(m, p, snapshot.as_of, model));
+    return aucAndBrier(scores, test.map((p) => (isPreToken(p) ? 0 : 1)));
   };
+  const logitHoldoutA = logitHoldout(oddsHalfA, oddsHalfB);
+  const logitHoldoutB = logitHoldout(oddsHalfB, oddsHalfA);
+  const logitHoldoutMean = (logitHoldoutA.auc + logitHoldoutB.auc) / 2;
+  const oddsMode: OddsMode = {
+    mode: logitHoldoutMean > rateHoldoutMean ? 'logit' : 'rate',
+    rate_auc_holdout: rateHoldoutMean,
+    logit_auc: logitInSample.auc,
+    logit_brier: logitInSample.brier,
+    logit_auc_holdout: logitHoldoutMean,
+    logit_auc_holdout_a: logitHoldoutA.auc,
+    logit_auc_holdout_b: logitHoldoutB.auc,
+  };
+  // The odds_* fields of the fit report describe the odds the board actually uses.
+  const oddsAuc = oddsMode.mode === 'logit' ? logitInSample.auc : rateInSample.auc;
+  const oddsBrier = oddsMode.mode === 'logit' ? logitInSample.brier : rateInSample.brier;
+  const oddsHoldoutMean = oddsMode.mode === 'logit' ? logitHoldoutMean : rateHoldoutMean;
+  const oddsBrierHoldoutMean = oddsMode.mode === 'logit' ? (logitHoldoutA.brier + logitHoldoutB.brier) / 2 : rateBrierHoldoutMean;
+  const oddsHoldoutA = oddsMode.mode === 'logit' ? logitHoldoutA : rateHoldoutA;
+  const oddsHoldoutB = oddsMode.mode === 'logit' ? logitHoldoutB : rateHoldoutB;
+  const oddsFn = (p: SnapshotProtocol, age: number | null): number =>
+    oddsMode.mode === 'logit' ? logitOdds(logitFull, p, snapshot.as_of, model) : oddsFor(p.category, age, tables, model, 'pre-token');
+  const oddsAucByShrink = [6, 12, 24].map((shrink) => {
+    const a = rateHoldout(oddsHalfA, oddsHalfB, shrink);
+    const b = rateHoldout(oddsHalfB, oddsHalfA, shrink);
+    return { shrink, auc_holdout: (a.auc + b.auc) / 2 };
+  });
+
+  // --- ablation: drop each model term in turn, recompute the held-out error ---
+  // The curve and residual rows are LOO errors of the mcap prediction against `loo_fit`.
+  // Growth and maturity do not enter the mcap prediction, so their rows are LOO errors of
+  // the full implied value (curve × growth × maturity × leak-free rate odds) against the
+  // same implied value with the term forced to 1 — the baseline is that full implied LOO
+  // error, noted in the term string. The odds row is an AUC, not a LOO error.
+  const looImpliedFullErrs: number[] = [];
+  const looImpliedNoGrowthErrs: number[] = [];
+  const looImpliedNoMaturityErrs: number[] = [];
+  const looNoResidualErrs: number[] = [];
+  for (let i = 0; i < peers.length; i++) {
+    const train = peers.filter((_, j) => j !== i);
+    const left = peers[i]!;
+    const f = chosenFit(train);
+    const r = residualTable(train, f.a, f.b, model);
+    const age = ageDays(snapshot.as_of, left.listed_at);
+    const odds = oddsFor(left.category, age, tables, model, 'live');
+    const { growthMult } = growthOf(left.change_7d, model);
+    const maturityMult = maturityOf(age, model);
+    const logMcap = Math.log10(left.mcap_usd!);
+    const curve = curvePredict(left, f.a, f.b, r);
+    const raw = curveRaw(f.a, f.b, left.tvl_usd);
+    looImpliedFullErrs.push(Math.abs(logMcap - Math.log10(curve * growthMult * maturityMult * odds)));
+    looImpliedNoGrowthErrs.push(Math.abs(logMcap - Math.log10(curve * maturityMult * odds)));
+    looImpliedNoMaturityErrs.push(Math.abs(logMcap - Math.log10(curve * growthMult * odds)));
+    looNoResidualErrs.push(Math.abs(logMcap - Math.log10(raw)));
+  }
+  const looImpliedBaseline = median(looImpliedFullErrs) ?? 0;
+  const looNoGrowth = median(looImpliedNoGrowthErrs) ?? 0;
+  const looNoMaturity = median(looImpliedNoMaturityErrs) ?? 0;
+  const looNoResidual = median(looNoResidualErrs) ?? 0;
+  const ablation: AblationEntry[] = [
+    { term: 'curve', loo_without: looFlat, delta: looFlat - looFit, survives: looFlat > looFit },
+    { term: 'category residual', loo_without: looNoResidual, delta: looNoResidual - looFit, survives: looNoResidual > looFit },
+    { term: 'growth (implied-value LOO)', loo_without: looNoGrowth, delta: looNoGrowth - looImpliedBaseline, survives: looNoGrowth > looImpliedBaseline },
+    { term: 'maturity (implied-value LOO)', loo_without: looNoMaturity, delta: looNoMaturity - looImpliedBaseline, survives: looNoMaturity > looImpliedBaseline },
+    { term: 'odds (AUC, not LOO)', loo_without: 0.5, delta: oddsAuc - 0.5, survives: oddsAuc > 0.5 },
+  ];
+
+  // --- placebos: a noise feature and shuffled odds must NOT beat the baseline ---
+  const placeboRng = mulberry32(model.bootstrap_seed);
+  const placeboMult = new Map<string, number>();
+  for (const p of [...peers].sort((x, y) => (x.slug < y.slug ? -1 : x.slug > y.slug ? 1 : 0))) {
+    placeboMult.set(p.slug, 1 + (placeboRng() - 0.5) * 0.6);
+  }
+  const placeboErrs: number[] = [];
+  for (let i = 0; i < peers.length; i++) {
+    const train = peers.filter((_, j) => j !== i);
+    const left = peers[i]!;
+    const f = chosenFit(train);
+    const r = residualTable(train, f.a, f.b, model);
+    placeboErrs.push(Math.abs(Math.log10(left.mcap_usd!) - Math.log10(curvePredict(left, f.a, f.b, r) * placeboMult.get(left.slug)!)));
+  }
+  const placeboNoiseLoo = median(placeboErrs) ?? 0;
+  const shuffledScores = rateScores.map((_, i) => rateScores[(i + 1) % rateScores.length]!);
+  const shuffledAuc = aucAndBrier(shuffledScores, tokenLabels).auc;
+  const placebo: PlaceboEntry[] = [
+    { term: 'random feature (noise multiplier)', loo_with: placeboNoiseLoo, baseline: looFit, rejected: placeboNoiseLoo >= looFit },
+    { term: 'shuffled odds (AUC, rate odds)', loo_with: shuffledAuc, baseline: rateInSample.auc, rejected: shuffledAuc <= rateInSample.auc },
+  ];
+
+  // The fit report is assembled after the board: the sensitivity's farm counts need it.
 
   // --- the board: the watchlist always, plus every rankable pre-token protocol ---
   const index = bySlug(snapshot.protocols);
@@ -1180,10 +1609,10 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     return { value: p.tvl_usd * c.multiple, a: fit.a, b: fit.b, residual: 1, residualN: c.n, residualScope: c.scope };
   };
   const baseValue = curveAccepted ? curveBase : flatBase;
-  const scored = scoreRows([...chosen.values()], snapshot, tables, baseValue, model);
+  const scored = scoreRows([...chosen.values()], snapshot, oddsFn, baseValue, model);
   const ranked = rankScored(scored);
 
-  // --- bootstrap rank ranges: 24 resamples of the peers, refit, re-rank ---
+  // --- bootstrap rank ranges: 200 resamples of the peers, refit, re-rank ---
   const rng = mulberry32(model.bootstrap_seed);
   const rankSamples = new Map<string, number[]>();
   for (const s of ranked) rankSamples.set(s.p.slug, []);
@@ -1192,20 +1621,20 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     for (let i = 0; i < peers.length; i++) resampled.push(peers[Math.floor(rng() * peers.length)]!);
     let resampledScored: ScoredRow[];
     if (curveAccepted) {
-      const rf = huberFit(resampled, model);
+      const rf = chosenFit(resampled);
       const rr = residualTable(resampled, rf.a, rf.b, model);
       const rb = (p: SnapshotProtocol): { value: number; a: number; b: number; residual: number; residualN: number; residualScope: string } => {
         const res = residualFor(p.category, rr);
         return { value: curveRaw(rf.a, rf.b, p.tvl_usd) * res.residual, a: rf.a, b: rf.b, residual: res.residual, residualN: res.n, residualScope: res.scope };
       };
-      resampledScored = scoreRows([...chosen.values()], snapshot, tables, rb, model);
+      resampledScored = scoreRows([...chosen.values()], snapshot, oddsFn, rb, model);
     } else {
       const rflat = compsTableForPeers(resampled, model);
       const rb = (p: SnapshotProtocol): { value: number; a: number; b: number; residual: number; residualN: number; residualScope: string } => {
         const c = compsFor(p.category, rflat);
         return { value: p.tvl_usd * c.multiple, a: fit.a, b: fit.b, residual: 1, residualN: c.n, residualScope: c.scope };
       };
-      resampledScored = scoreRows([...chosen.values()], snapshot, tables, rb, model);
+      resampledScored = scoreRows([...chosen.values()], snapshot, oddsFn, rb, model);
     }
     rankScored(resampledScored).forEach((s, i) => {
       rankSamples.get(s.p.slug)!.push(i + 1);
@@ -1222,8 +1651,36 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     };
   };
 
+  // --- calibration: bands from the first half of the resamples, fresh draws from the second ---
+  // Each row's P10–P90 band comes from its first 100 resample ranks; the check counts how
+  // many of its last 100 resample ranks fall inside that band. A calibrated band holds ~80%.
+  const calibrationHalf = Math.floor(model.bootstrap_resamples / 2);
+  let calibrationCovered = 0;
+  let calibrationTotal = 0;
+  for (const s of ranked) {
+    const samples = rankSamples.get(s.p.slug) ?? [];
+    const low = percentile(samples.slice(0, calibrationHalf), 0.1);
+    const high = percentile(samples.slice(0, calibrationHalf), 0.9);
+    if (low === null || high === null) continue;
+    for (const rank of samples.slice(calibrationHalf)) {
+      calibrationTotal++;
+      if (rank >= low && rank <= high) calibrationCovered++;
+    }
+  }
+  const calibration: Calibration = {
+    coverage_p10_p90: calibrationTotal === 0 ? 0 : calibrationCovered / calibrationTotal,
+    n: ranked.length,
+    band: 'P10–P90',
+  };
+
   const board: BoardRow[] = ranked.map((s, i) => {
-    const econ = farmEconomics(s.p, s.age, s.odds, s.implied, model);
+    const econByDeposit = new Map<number, FarmEconomics>();
+    const farmTiers: FarmTier[] = FARM_TIER_DEPOSITS.map((deposit) => {
+      const e = farmEconomics(s.p, s.age, s.odds, s.implied, model, deposit);
+      econByDeposit.set(deposit, e);
+      return { deposit_usd: deposit, net_usd: e.net, verdict: e.verdict };
+    });
+    const econ = econByDeposit.get(model.deposit_usd)!;
     const range = rankRange(s.p.slug);
     return {
       rank: i + 1,
@@ -1245,6 +1702,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       verdict: econ.verdict,
       net_usd: econ.net,
       net_per_hour_usd: econ.netPerHour,
+      farm_tiers: farmTiers,
       rank_low: range.low,
       rank_high: range.high,
       model: {
@@ -1261,6 +1719,51 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       farm_steps: farmSteps(s.p, s.age, econ).map(stepText),
     };
   });
+
+  // --- the fit report: every validation number the dashboard shows, computed in this run ---
+  const sensitivity: Sensitivity = {
+    farm_counts_by_threshold: [5, 10, 20].map((threshold) => ({
+      threshold_usd: threshold,
+      farm_count: board.filter((r) => r.net_usd >= threshold).length,
+    })),
+    odds_auc_by_shrink: oddsAucByShrink,
+  };
+  const fitReport: FitReport = {
+    peers: peers.length,
+    a: chosenValidation.a,
+    b: chosenValidation.b,
+    median_abs_log_err: chosenValidation.median_abs_log_err,
+    loo_fit: chosenValidation.loo_fit,
+    loo_flat: chosenValidation.loo_flat,
+    timesplit_fit: chosenValidation.timesplit_fit,
+    timesplit_flat: chosenValidation.timesplit_flat,
+    timesplit_forward_fit: chosenValidation.timesplit_forward_fit,
+    timesplit_forward_flat: chosenValidation.timesplit_forward_flat,
+    timesplit_reverse_fit: chosenValidation.timesplit_reverse_fit,
+    timesplit_reverse_flat: chosenValidation.timesplit_reverse_flat,
+    holdout_a_fit: chosenValidation.holdout_a_fit,
+    holdout_a_starter: chosenValidation.holdout_a_starter,
+    holdout_b_fit: chosenValidation.holdout_b_fit,
+    holdout_b_starter: chosenValidation.holdout_b_starter,
+    starter_median_abs_log_err: chosenValidation.starter_median_abs_log_err,
+    auc_tvl_token: aucTvl,
+    global_token_rate: tables.global_rate,
+    odds_auc: oddsAuc,
+    odds_brier: oddsBrier,
+    odds_auc_holdout: oddsHoldoutMean,
+    odds_brier_holdout: oddsBrierHoldoutMean,
+    odds_auc_holdout_a: oddsHoldoutA.auc,
+    odds_brier_holdout_a: oddsHoldoutA.brier,
+    odds_auc_holdout_b: oddsHoldoutB.auc,
+    odds_brier_holdout_b: oddsHoldoutB.brier,
+    curve_accepted: curveAccepted,
+    ablation,
+    placebo,
+    odds_mode: oddsMode,
+    calibration,
+    drift,
+    sensitivity,
+  };
 
   const live = liveRows(snapshot);
   const covered = board.filter((r) => snapshot.watchlist.includes(r.slug)).length;
@@ -1279,6 +1782,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     fit: fitReport,
     accounting,
     odds_tables: { by_category: tables.by_category, by_age: tables.by_age },
+    fit_peers: peers.map((p) => ({ slug: p.slug, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd! })),
     rows: board.map(radarRow),
     live,
   };
@@ -1352,3 +1856,4 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
 export function dataScript(radar: RadarData): string {
   return `window.RADAR=${JSON.stringify(radar)};\n`;
 }
+

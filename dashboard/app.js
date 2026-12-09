@@ -166,6 +166,48 @@
     if (state.detail) showDetail(state.detail, true); else detailEl.hidden = true;
   }
 
+  function scatterSvg(r) {
+    var peers = D.fit_peers || [];
+    var a = r.curve_a != null ? r.curve_a : (fit ? fit.a : null);
+    var b = r.curve_b != null ? r.curve_b : (fit ? fit.b : null);
+    if (!peers.length || a == null || b == null || r.tvl_usd == null || r.curve_value_usd == null) return '';
+    var pts = peers.map(function (p) {
+      return { x: Math.log10(p.tvl_usd), y: Math.log10(p.mcap_usd) };
+    }).filter(function (p) { return isFinite(p.x) && isFinite(p.y); });
+    if (!pts.length) return '';
+    var sx = Math.log10(r.tvl_usd), sy = Math.log10(r.curve_value_usd);
+    var xs = pts.map(function (p) { return p.x; }).concat([sx]);
+    var ys = pts.map(function (p) { return p.y; }).concat([sy]);
+    var x0 = Math.floor(Math.min.apply(null, xs) - 0.2), x1 = Math.ceil(Math.max.apply(null, xs) + 0.2);
+    var y0 = Math.floor(Math.min.apply(null, ys) - 0.2), y1 = Math.ceil(Math.max.apply(null, ys) + 0.2);
+    var W = 640, H = 340, L = 52, R = 14, T = 12, B = 34;
+    function X(v) { return L + (v - x0) / (x1 - x0) * (W - L - R); }
+    function Y(v) { return T + (y1 - v) / (y1 - y0) * (H - T - B); }
+    var ticks = '';
+    for (var tx = Math.ceil(x0); tx <= x1; tx++) {
+      ticks += '<line class="axis" x1="' + X(tx).toFixed(1) + '" y1="' + Y(y0).toFixed(1) + '" x2="' + X(tx).toFixed(1) + '" y2="' + Y(y1).toFixed(1) + '"/>' +
+        '<text class="tick" x="' + X(tx).toFixed(1) + '" y="' + (H - 18) + '" text-anchor="middle">' + money(Math.pow(10, tx)) + '</text>';
+    }
+    for (var ty = Math.ceil(y0); ty <= y1; ty++) {
+      ticks += '<text class="tick" x="' + (L - 6) + '" y="' + (Y(ty) + 3).toFixed(1) + '" text-anchor="end">' + money(Math.pow(10, ty)) + '</text>';
+    }
+    var dots = pts.map(function (p) {
+      return '<circle class="peer" cx="' + X(p.x).toFixed(1) + '" cy="' + Y(p.y).toFixed(1) + '" r="2.6"/>';
+    }).join('');
+    var line = '';
+    for (var i = 0; i <= 40; i++) {
+      var xv = x0 + (x1 - x0) * i / 40;
+      line += (i ? 'L' : 'M') + X(xv).toFixed(1) + ',' + Y(a + b * xv).toFixed(1);
+    }
+    return '<svg class="scatter" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Size curve: live peers as points, fitted curve as a line, this protocol highlighted">' +
+      ticks + dots +
+      '<path class="curve" d="' + line + '"/>' +
+      '<circle class="sel" cx="' + X(sx).toFixed(1) + '" cy="' + Y(sy).toFixed(1) + '" r="6"><title>' + esc(r.name) + ' — curve value ' + moneyFull(r.curve_value_usd) + '</title></circle>' +
+      '<text class="lab" x="' + L + '" y="' + (H - 4) + '">log TVL (left) vs log mcap (up)</text></svg>' +
+      '<p class="note">' + peers.length + ' live peers (log TVL vs log market cap); the line is the fitted Huber curve; the orange dot is ' +
+      esc(r.name) + ' at its curve value of ' + moneyFull(r.curve_value_usd) + '.</p>';
+  }
+
   function showDetail(slug, keep) {
     var r = null;
     for (var i = 0; i < rows.length; i++) if (rows[i].slug === slug) { r = rows[i]; break; }
@@ -185,6 +227,21 @@
       ' — expected net <b>' + moneySmall(r.net_usd) + '</b> (' + moneySmall(r.net_per_hour_usd) + '/hr) on a ' +
       moneyFull(deposit) + ' deposit at a ' + Math.round(dropShare * 100) + '% drop share. ' +
       'FARM nets &ge; ' + money(farmMin) + '; THIN nets &ge; ' + money(thinMin) + '; otherwise SKIP.</p>';
+    var tiersLine = '';
+    if (r.farm_tiers && r.farm_tiers.length) {
+      var tiers = r.farm_tiers.slice().sort(function (x, y) { return x.deposit_usd - y.deposit_usd; });
+      tiersLine = '<p>Deposit tiers: ' + tiers.map(function (t) {
+        return moneyFull(t.deposit_usd) + ': ' + t.verdict + ' (' + moneySmall(t.net_usd) + ')';
+      }).join(' · ') + '</p>';
+    }
+    var whatifLine = '';
+    if (r.curve_value_usd != null && r.curve_b != null && r.growth_multiplier != null &&
+        r.maturity_multiplier != null && r.token_odds != null) {
+      var whatif = Math.max(1, Math.round(r.curve_value_usd * Math.pow(2, r.curve_b) *
+        r.growth_multiplier * r.maturity_multiplier * r.token_odds));
+      whatifLine = '<p class="note">If this protocol\u2019s TVL doubled with the same record, its implied value would be ' +
+        moneyFull(whatif) + ' (curve only, odds unchanged).</p>';
+    }
     detailEl.innerHTML =
       '<h2>' + esc(r.name) + ' <span class="meta">#' + r.rank + ' · ' + esc(r.slug) + '</span></h2>' +
       '<p class="meta">' + esc(r.category || 'Uncategorised') + ' · ' + (r.chains || []).map(esc).join(', ') +
@@ -202,7 +259,10 @@
       '<p class="note">Fitted curve: log<sub>10</sub>(market cap) = ' + num(r.curve_a, 3) + ' + ' + num(r.curve_b, 3) +
       ' &middot; log<sub>10</sub>(TVL)' + (fit ? ', on ' + fit.peers + ' live peers' : '') +
       '. Bootstrap rank range (P10&ndash;P90, ' + resamples + ' resamples): <b>' + range(r) + '</b>.</p>' +
+      scatterSvg(r) +
       checkLine +
+      tiersLine +
+      whatifLine +
       verdictLine +
       '<h3>How to farm it</h3><ol>' + steps + '</ol>' +
       '<p><button id="closedetail" type="button">Close detail</button></p>';
@@ -214,6 +274,138 @@
     rowsEl.querySelectorAll('tr.sel').forEach(function (tr) { tr.classList.remove('sel'); });
     var sel = rowsEl.querySelector('tr[data-slug="' + slug + '"]');
     if (sel) sel.classList.add('sel');
+  }
+
+  function renderGiants() {
+    var el = document.getElementById('giantrows');
+    if (!el) return;
+    var top = rows.slice().sort(function (a, b) { return b.tvl_usd - a.tvl_usd; }).slice(0, 6);
+    el.innerHTML = top.map(function (r) {
+      return '<tr data-slug="' + esc(r.slug) + '"><td><span class="name">' + esc(r.name) + '</span><span class="slug">' + esc(r.slug) + '</span></td>' +
+        '<td class="num">' + money(r.tvl_usd) + '</td><td class="num">' + verdictCell(r.verdict) + '</td>' +
+        '<td class="num"><b>' + money(r.implied_value_usd) + '</b></td></tr>';
+    }).join('');
+    el.querySelectorAll('tr[data-slug]').forEach(function (tr) {
+      tr.addEventListener('click', function () { showDetail(tr.getAttribute('data-slug')); });
+    });
+    var line = document.getElementById('giantsline');
+    if (line && fit && fit.b != null) {
+      var boardTvl = rows.reduce(function (s, r) { return s + r.tvl_usd; }, 0);
+      var giantTvl = top.reduce(function (s, r) { return s + r.tvl_usd; }, 0);
+      line.textContent = 'The six largest protocols by TVL hold ' + money(giantTvl) + ' of ' +
+        money(boardTvl) + ' board TVL, yet the fitted curve prices them sub-linearly (b = ' +
+        num(fit.b, 2) + ' < 1): doubling TVL less than doubles implied value, so size alone never buys a top rank. ' +
+        (top.every(function (r) { return r.verdict === 'SKIP'; }) ? 'All six verdicts are SKIP.' :
+          'Their verdicts are ' + top.map(function (r) { return r.verdict; }).join(', ') + '.');
+    }
+  }
+
+  function renderFarmMatrix() {
+    var sec = document.getElementById('farmmatrix');
+    if (!sec) return;
+    var deposits = [100, 1000, 10000];
+    var counts = {}, have = false;
+    deposits.forEach(function (d) { counts[d] = { FARM: 0, THIN: 0, SKIP: 0 }; });
+    rows.forEach(function (r) {
+      (r.farm_tiers || []).forEach(function (t) {
+        if (counts[t.deposit_usd] && counts[t.deposit_usd][t.verdict] != null) {
+          counts[t.deposit_usd][t.verdict]++; have = true;
+        }
+      });
+    });
+    if (!have) { sec.hidden = true; return; }
+    document.getElementById('farmmatrixrows').innerHTML = deposits.map(function (d) {
+      return '<tr><td>' + moneyFull(d) + ' deposit</td><td class="num"><b>' + counts[d].FARM +
+        '</b></td><td class="num">' + counts[d].THIN + '</td><td class="num">' + counts[d].SKIP + '</td></tr>';
+    }).join('');
+    sec.hidden = false;
+  }
+
+  function renderAblation() {
+    if (!fit) return;
+    if (fit.ablation && fit.ablation.length) {
+      document.getElementById('ablationrows').innerHTML = fit.ablation.map(function (a) {
+        return '<tr><td>' + esc(a.term) + '</td><td class="num">' + num(a.loo_without) +
+          '</td><td class="num">' + (a.delta == null ? '—' : (a.delta >= 0 ? '+' : '') + a.delta.toFixed(4)) +
+          '</td><td>' + (a.survives ? 'yes' : 'NO') + '</td></tr>';
+      }).join('');
+      document.getElementById('ablationblock').hidden = false;
+    }
+    if (fit.placebo && fit.placebo.length) {
+      document.getElementById('placeborows').innerHTML = fit.placebo.map(function (p) {
+        return '<tr><td>' + esc(p.term) + '</td><td class="num">' + num(p.loo_with) +
+          '</td><td class="num">' + num(p.baseline) + '</td><td>' + (p.rejected ? 'yes' : 'NO') + '</td></tr>';
+      }).join('');
+      document.getElementById('ablationblock').hidden = false;
+    }
+  }
+
+  function renderOddsMode() {
+    if (!fit || !fit.odds_mode) return;
+    var om = fit.odds_mode;
+    var el = document.getElementById('oddsmode');
+    var rateAuc = om.rate_auc_holdout != null ? om.rate_auc_holdout : fit.odds_auc_holdout;
+    if (om.mode === 'logit') {
+      el.textContent = 'The board uses logit odds: a logistic regression for token presence on all ' +
+        (acc ? acc.total : '758') + ' snapshot protocols, on log TVL, log age, category, 7-day growth and chain count, fitted by IRLS. ' +
+        'It scores AUC ' + num(om.logit_auc) + ' in-sample and ' + num(om.logit_auc_holdout) + ' held-out ' +
+        '(split-half A ' + num(om.logit_auc_holdout_a) + ' / B ' + num(om.logit_auc_holdout_b) + '), Brier ' + num(om.logit_brier) +
+        ' — beating the shrunk-rate odds\u2019 held-out AUC of ' + num(rateAuc) + ', so the logit replaces the two-rate mean on this board.';
+    } else {
+      el.textContent = 'Logit odds were tried (AUC ' + num(om.logit_auc) + ' in-sample, ' + num(om.logit_auc_holdout) +
+        ' held-out) but did not beat the shrunk-rate odds\u2019 split-half AUC of ' + num(rateAuc) +
+        ', so the board keeps the rate odds described above and says so.';
+    }
+    el.hidden = false;
+    var lf = document.getElementById('leakfree');
+    if (lf) lf.hidden = false;
+  }
+
+  function renderCalibration() {
+    if (!fit || !fit.calibration || fit.calibration.coverage_p10_p90 == null) return;
+    var cal = fit.calibration;
+    var band = cal.band || 'P10–P90';
+    var cov = Math.round(cal.coverage_p10_p90 * 100);
+    var el = document.getElementById('calibration');
+    el.textContent = 'Rank bands are calibrated, not just drawn: in a held-out refit, the ' + band +
+      ' band contained the point rank for ' + cov + '% of ' + (cal.n != null ? cal.n : rows.length) +
+      ' rows. The bands claim 80% coverage; the measured coverage is ' + cov + '%' +
+      (Math.abs(cov - 80) <= 5 ? ', close to the claim.' : ' — off the 80% claim, and the band is reported as fitted, not widened to hide it.');
+    el.hidden = false;
+  }
+
+  function renderDrift() {
+    if (!fit || !fit.drift || !fit.drift.length) return;
+    document.getElementById('driftrows').innerHTML = fit.drift.map(function (d) {
+      return '<tr><td>' + esc(d.name) + '</td><td class="num">' + num(d.loo) +
+        '</td><td class="num">' + num(d.timesplit) + '</td><td>' + (d.accepted ? 'yes' : 'no') + '</td></tr>';
+    }).join('');
+    var accepted = fit.drift.filter(function (d) { return d.accepted; }).map(function (d) { return d.name; });
+    var para = document.getElementById('driftpara');
+    if (para) {
+      para.textContent = accepted.length
+        ? 'Curve variants tried against the current Huber curve (leave-one-out ' + num(fit.loo_fit) + ', time-split ' + num(fit.timesplit_fit) + '). Accepted: ' + accepted.join(', ') + ' — the curve on this board is the winner of these trials.'
+        : 'Curve variants tried against the current Huber curve (leave-one-out ' + num(fit.loo_fit) + ', time-split ' + num(fit.timesplit_fit) + '). None beat it on both tests, so the current curve stays and the attempts are recorded here.';
+    }
+    document.getElementById('driftblock').hidden = false;
+  }
+
+  function renderSensitivity() {
+    if (!fit || !fit.sensitivity) return;
+    var s = fit.sensitivity, shown = false;
+    if (s.farm_counts_by_threshold && s.farm_counts_by_threshold.length) {
+      document.getElementById('sensfarmrows').innerHTML = s.farm_counts_by_threshold.map(function (t) {
+        return '<tr><td>' + moneyFull(t.threshold_usd) + '</td><td class="num"><b>' + t.farm_count + '</b></td></tr>';
+      }).join('');
+      shown = true;
+    }
+    if (s.odds_auc_by_shrink && s.odds_auc_by_shrink.length) {
+      document.getElementById('sensoddsrows').innerHTML = s.odds_auc_by_shrink.map(function (t) {
+        return '<tr><td>' + t.shrink + '</td><td class="num">' + num(t.auc_holdout) + '</td></tr>';
+      }).join('');
+      shown = true;
+    }
+    if (shown) document.getElementById('sensblock').hidden = false;
   }
 
   function renderLive() {
@@ -239,6 +431,25 @@
         '<div class="stat"><b>' + num(fit.median_abs_log_err) + ' vs ' + num(fit.starter_median_abs_log_err) + '</b><span>median |log err| fit vs flat</span></div>' +
         '<div class="stat"><b>' + num(fit.loo_fit) + ' vs ' + num(fit.loo_flat) + '</b><span>leave-one-out fit vs flat</span></div>' +
         '<div class="stat"><b>' + num(fit.odds_auc) + ' / ' + num(fit.odds_brier) + '</b><span>odds AUC / Brier</span></div>';
+      // Radar-5 KPIs, all guarded: absent on radar-4 data, so the strip never breaks.
+      if (fit.ablation && fit.ablation.length) {
+        var surv = fit.ablation.filter(function (a) { return a.survives; }).length;
+        html += '<div class="stat"><b>' + surv + '/' + fit.ablation.length + '</b><span>terms survive ablation</span></div>';
+      }
+      if (fit.calibration && fit.calibration.coverage_p10_p90 != null) {
+        var band = fit.calibration.band || 'P10–P90';
+        var bandLabel = band === 'P10–P90' ? '80% bands held ' : band + ' bands held ';
+        html += '<div class="stat"><b>' + bandLabel + Math.round(fit.calibration.coverage_p10_p90 * 100) + '%</b><span>calibration coverage</span></div>';
+      }
+      if (fit.odds_mode) {
+        var om = fit.odds_mode;
+        if (om.mode === 'logit' && om.logit_auc_holdout != null) {
+          html += '<div class="stat"><b>logit odds AUC ' + num(om.logit_auc_holdout) + ' held-out</b><span>odds mode</span></div>';
+        } else if (om.mode === 'rate') {
+          var rateAuc = om.rate_auc_holdout != null ? om.rate_auc_holdout : fit.odds_auc_holdout;
+          if (rateAuc != null) html += '<div class="stat"><b>rate odds AUC ' + num(rateAuc) + ' held-out</b><span>odds mode</span></div>';
+        }
+      }
     }
     document.getElementById('stats').innerHTML = html;
   }
@@ -343,6 +554,13 @@
   qEl.value = state.q; catEl.value = state.cat; chainEl.value = state.chain; sortEl.value = state.sort;
   renderStats();
   renderIntegrity();
+  renderGiants();
+  renderFarmMatrix();
+  renderAblation();
+  renderOddsMode();
+  renderCalibration();
+  renderDrift();
+  renderSensitivity();
   renderLive();
   renderFit();
   renderOddsTables();

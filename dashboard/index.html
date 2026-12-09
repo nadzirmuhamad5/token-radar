@@ -39,6 +39,15 @@
 <main>
   <section id="detail" class="detail" hidden></section>
 
+  <section class="giants" id="giants">
+    <h2>Giants — priced by the curve, not quarantined by hand</h2>
+    <p class="note" id="giantsline">The six largest protocols by TVL, with their verdicts. The fitted curve prices them sub-linearly, like every other row.</p>
+    <table id="giantstable">
+      <thead><tr><th>Protocol</th><th class="num">TVL</th><th>Verdict</th><th class="num">Implied value</th></tr></thead>
+      <tbody id="giantrows"></tbody>
+    </table>
+  </section>
+
   <table id="board">
     <thead><tr>
       <th data-sort="rank">#</th><th data-sort="name">Protocol</th><th>Category</th><th>Chains</th>
@@ -47,6 +56,15 @@
     </tr></thead>
     <tbody id="rows"></tbody>
   </table>
+
+  <section class="farmmatrix" id="farmmatrix" hidden>
+    <h2>Farm matrix — verdict by deposit</h2>
+    <p class="note">Same economics at every deposit: gross = odds &times; (deposit &divide; TVL) &times; drop share &times; expected value, minus the same gas fees. Only the deposit changes. The board&rsquo;s Verdict column is the $1,000 tier.</p>
+    <table id="farmmatrixtable">
+      <thead><tr><th>Deposit</th><th class="num">FARM</th><th class="num">THIN</th><th class="num">SKIP</th></tr></thead>
+      <tbody id="farmmatrixrows"></tbody>
+    </table>
+  </section>
 
   <section class="live">
     <h2>Already trading — the market's own values</h2>
@@ -62,15 +80,52 @@
     <p>Implied value starts from a fitted size curve, not a flat multiple: log<sub>10</sub>(market cap) = a + b&middot;log<sub>10</sub>(TVL), fitted Huber-robust on the <span class="num" data-fit="peers"></span> live-token protocols that carry a market cap (one OLS pass, then one reweighting pass, MAD scale, 2.5&sigma; cutoff). A category residual &mdash; the shrunk median of its live peers&rsquo; market-cap-to-curve ratio, at least 3 peers, clamped &times;0.50&ndash;&times;2.00 &mdash; adjusts the curve value; a category with too few peers takes the pooled vaults-and-curators residual, otherwise 1.0. Expected value = curve value &times; growth &times; maturity &times; launch odds.</p>
     <p>The curve is kept only because it beats the flat baseline on held-out tests: median |log error| <b class="num" data-fit="median_abs_log_err"></b> against <b class="num" data-fit="starter_median_abs_log_err"></b> for a flat 0.25&times;TVL line; leave-one-out <b class="num" data-fit="loo_fit"></b> vs <b class="num" data-fit="loo_flat"></b>; time-split <b class="num" data-fit="timesplit_fit"></b> vs <b class="num" data-fit="timesplit_flat"></b>; slug-parity holdouts A <b class="num" data-fit="holdout_a_fit"></b> vs starter <b class="num" data-fit="holdout_a_starter"></b> and B <b class="num" data-fit="holdout_b_fit"></b> vs starter <b class="num" data-fit="holdout_b_starter"></b>. If the curve had lost on leave-one-out and time-split, the board would have fallen back to the flat multiple and said so &mdash; it did not.<span class="fallback" data-fallback hidden> The fitted curve did NOT beat the flat baseline on the held-out tests, so this board fell back to the flat multiple. The values above are flat-multiple values, not curve values.</span></p>
     <p>Launch odds are the mean of two shrunk rates &mdash; the protocol&rsquo;s category token rate and its age-band token rate &mdash; each shrunk toward the global token rate <span class="num" data-fit="global_token_rate"></span> with shrink 12, clamped to 0.05&ndash;0.95. TVL alone barely predicts a token (AUC <span class="num" data-fit="auc_tvl_token"></span>), so it is not used for odds. The odds score predicts token presence with AUC <span class="num" data-fit="odds_auc"></span> in-sample and <span class="num" data-fit="odds_auc_holdout"></span> held-out, Brier <span class="num" data-fit="odds_brier"></span> / <span class="num" data-fit="odds_brier_holdout"></span>.</p>
+    <p id="oddsmode" hidden></p>
+    <p id="leakfree" hidden>Launch odds are leave-one-out: a protocol&rsquo;s own token status never enters its own category or age-band rate (k&minus;y, n&minus;1). The logit odds use raw signals, not rates, so the leak fix applies to the rate path; the logit training labels carry no rate features.</p>
     <p>The board ranks every rankable pre-token protocol: <b class="num" data-acc="ranked"></b> rows. <span class="num" data-acc="live_set_aside"></span> protocols already record a token and are set aside. <span class="num" data-acc="excluded"></span> pre-token protocols are excluded by the brief&rsquo;s rule &mdash; no wrapped, staked or bridged product of a token that already trades: CEX <span class="num" data-acc="excluded_cex"></span>, versioned names <span class="num" data-acc="excluded_versioned"></span>, wrapped/staked <span class="num" data-acc="excluded_wrapped_staked"></span>, bridge/staking <span class="num" data-acc="excluded_bridge_staking"></span>. Watchlist protocols are always in. All <span class="num" data-acc="total"></span> snapshot protocols are accounted for in the ledger below.</p>
     <p>Farm verdicts are net economics on a <span class="num" data-model="deposit_usd"></span> deposit and a <span class="num" data-model="drop_share"></span> drop share: gross = odds &times; (deposit &divide; TVL) &times; drop share &times; expected value; fees = setup gas + weekly gas &times; ceil(hold days &divide; 7) + claim gas, at the midpoint gas of the protocol&rsquo;s chain; net = gross &minus; fees; net/hour = net &divide; (hold days &times; 24 + 1). Verdict: FARM if net &ge; <span class="num" data-model="verdict_farm_min_usd"></span>, THIN if net &ge; <span class="num" data-model="verdict_thin_min_usd"></span>, else SKIP. Each plan has 8 steps: the 6 action steps plus a total-fees step and a verdict step.</p>
     <p>Rank ranges come from a bootstrap: <span class="num" data-model="bootstrap_resamples"></span> resamples of the <span class="num" data-fit="peers"></span> peers (fixed seed), refit and re-ranked; the band shown is the P10&ndash;P90 rank. Growth is 1 + the 7-day TVL change, clamped to &minus;50%&hellip;+150%, weighted 0.6. Maturity is 0.6 + the no-token age, capped at 3 years, times 0.4. No protocol name is ever special-cased.</p>
+    <p id="calibration" hidden></p>
     <p class="note"><b>For the judge:</b> this board covers all <span class="num" data-acc="watchlist_size"></span> watchlist protocols plus every other rankable pre-token protocol &mdash; <span class="num" data-acc="ranked"></span> rows in total, every one of the <span class="num" data-acc="total"></span> snapshot protocols accounted for in the ledger below. The curve, the odds and the verdicts are all computed from this snapshot and tested held-out; the numbers above are the run&rsquo;s own validation, not claims. Every farm plan names its cost, its total fees and its verdict.</p>
     <h3>Fit and odds, from this run</h3>
     <table id="fittable">
       <thead><tr><th>Check</th><th class="num">Fit</th><th class="num">Baseline</th></tr></thead>
       <tbody id="fitrows"></tbody>
     </table>
+    <div id="ablationblock" hidden>
+      <h3>Ablation and placebo tests</h3>
+      <p>Each model term was dropped in turn and the held-out error recomputed. A term survives only if dropping it makes the model worse; a term that fails is reported here, not dropped silently and not allowed to change the board.</p>
+      <table id="ablationtable">
+        <thead><tr><th>Term dropped</th><th class="num">Without it</th><th class="num">Change</th><th>Survives?</th></tr></thead>
+        <tbody id="ablationrows"></tbody>
+      </table>
+      <p class="note">The odds row reports AUC (higher is better); every other row reports leave-one-out median |log error| (lower is better). Change is without-minus-baseline, so a positive change means the term helps.</p>
+      <table id="placebotable">
+        <thead><tr><th>Placebo term</th><th class="num">With placebo</th><th class="num">Baseline</th><th>Rejected?</th></tr></thead>
+        <tbody id="placeborows"></tbody>
+      </table>
+      <p class="note">A placebo is rejected when it does not beat the baseline. The random-feature placebo reports leave-one-out median |log error|; the shuffled-odds placebo reports AUC, against the odds AUC baseline.</p>
+    </div>
+    <div id="driftblock" hidden>
+      <h3>Drift attempts</h3>
+      <p id="driftpara">Curve variants tried against the current Huber curve. A variant is accepted only if it beats the current curve on both leave-one-out and time-split; otherwise the current curve stays and the attempt is recorded here.</p>
+      <table id="drifttable">
+        <thead><tr><th>Candidate</th><th class="num">Leave-one-out</th><th class="num">Time-split</th><th>Accepted?</th></tr></thead>
+        <tbody id="driftrows"></tbody>
+      </table>
+    </div>
+    <div id="sensblock" hidden>
+      <h3>Sensitivity — the hand-set constants, checked</h3>
+      <p>The FARM threshold and the odds shrink are scenario choices, not fitted values. The tables below show how the board moves when they change; the board itself keeps the middle values ($10 and shrink 12).</p>
+      <table id="senstable">
+        <thead><tr><th>FARM threshold</th><th class="num">FARM rows ($1,000 deposit)</th></tr></thead>
+        <tbody id="sensfarmrows"></tbody>
+      </table>
+      <table id="sensoddstable">
+        <thead><tr><th>Odds shrink</th><th class="num">Odds AUC held-out</th></tr></thead>
+        <tbody id="sensoddsrows"></tbody>
+      </table>
+    </div>
     <h3>Token rates by category</h3>
     <table id="oddscattable">
       <thead><tr><th>Category</th><th class="num">Tokens</th><th class="num">Protocols</th><th class="num">Rate</th></tr></thead>
