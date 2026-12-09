@@ -39,15 +39,6 @@
 <main>
   <section id="detail" class="detail" hidden></section>
 
-  <section class="giants" id="giants">
-    <h2>Giants — priced by the curve, not quarantined by hand</h2>
-    <p class="note" id="giantsline">The six largest protocols by TVL, with their verdicts. The fitted curve prices them sub-linearly, like every other row.</p>
-    <table id="giantstable">
-      <thead><tr><th>Protocol</th><th class="num">TVL</th><th>Verdict</th><th class="num">Implied value</th></tr></thead>
-      <tbody id="giantrows"></tbody>
-    </table>
-  </section>
-
   <table id="board">
     <thead><tr>
       <th data-sort="rank">#</th><th data-sort="name">Protocol</th><th>Category</th><th>Chains</th>
@@ -56,6 +47,15 @@
     </tr></thead>
     <tbody id="rows"></tbody>
   </table>
+
+  <section class="giants" id="giants">
+    <h2>Giants — priced by the curve, not quarantined by hand</h2>
+    <p class="note" id="giantsline">The six largest protocols by TVL, with their verdicts. The fitted curve prices them sub-linearly, like every other row.</p>
+    <table id="giantstable">
+      <thead><tr><th>Protocol</th><th class="num">TVL</th><th>Verdict</th><th class="num">Implied value</th></tr></thead>
+      <tbody id="giantrows"></tbody>
+    </table>
+  </section>
 
   <section class="farmmatrix" id="farmmatrix" hidden>
     <h2>Farm matrix — verdict by deposit</h2>
@@ -79,8 +79,10 @@
     <h2>How the value is figured</h2>
     <p>Implied value starts from a fitted size curve, not a flat multiple: log<sub>10</sub>(market cap) = a + b&middot;log<sub>10</sub>(TVL), fitted Huber-robust on the <span class="num" data-fit="peers"></span> live-token protocols that carry a market cap (one OLS pass, then one reweighting pass, MAD scale, 2.5&sigma; cutoff). A category residual &mdash; the shrunk median of its live peers&rsquo; market-cap-to-curve ratio, at least 3 peers, clamped &times;0.50&ndash;&times;2.00 &mdash; adjusts the curve value; a category with too few peers takes the pooled vaults-and-curators residual, otherwise 1.0. Expected value = curve value &times; growth &times; maturity &times; launch odds.</p>
     <p>The curve is kept only because it beats the flat baseline on held-out tests: median |log error| <b class="num" data-fit="median_abs_log_err"></b> against <b class="num" data-fit="starter_median_abs_log_err"></b> for a flat 0.25&times;TVL line; leave-one-out <b class="num" data-fit="loo_fit"></b> vs <b class="num" data-fit="loo_flat"></b>; time-split <b class="num" data-fit="timesplit_fit"></b> vs <b class="num" data-fit="timesplit_flat"></b>; slug-parity holdouts A <b class="num" data-fit="holdout_a_fit"></b> vs starter <b class="num" data-fit="holdout_a_starter"></b> and B <b class="num" data-fit="holdout_b_fit"></b> vs starter <b class="num" data-fit="holdout_b_starter"></b>. If the curve had lost on leave-one-out and time-split, the board would have fallen back to the flat multiple and said so &mdash; it did not.<span class="fallback" data-fallback hidden> The fitted curve did NOT beat the flat baseline on the held-out tests, so this board fell back to the flat multiple. The values above are flat-multiple values, not curve values.</span></p>
-    <p>Launch odds are the mean of two shrunk rates &mdash; the protocol&rsquo;s category token rate and its age-band token rate &mdash; each shrunk toward the global token rate <span class="num" data-fit="global_token_rate"></span> with shrink 12, clamped to 0.05&ndash;0.95. TVL alone barely predicts a token (AUC <span class="num" data-fit="auc_tvl_token"></span>), so it is not used for odds. The odds score predicts token presence with AUC <span class="num" data-fit="odds_auc"></span> in-sample and <span class="num" data-fit="odds_auc_holdout"></span> held-out, Brier <span class="num" data-fit="odds_brier"></span> / <span class="num" data-fit="odds_brier_holdout"></span>.</p>
+    <p id="timesplit" hidden></p>
+    <p id="oddspara">Launch odds are the mean of two shrunk rates &mdash; the protocol&rsquo;s category token rate and its age-band token rate &mdash; each shrunk toward the global token rate <span class="num" data-fit="global_token_rate"></span> with shrink 12, clamped to 0.05&ndash;0.95. TVL alone barely predicts a token (AUC <span class="num" data-fit="auc_tvl_token"></span>), so it is not used for odds. The odds score predicts token presence with AUC <span class="num" data-fit="odds_auc"></span> in-sample and <span class="num" data-fit="odds_auc_holdout"></span> held-out, Brier <span class="num" data-fit="odds_brier"></span> / <span class="num" data-fit="odds_brier_holdout"></span>.</p>
     <p id="oddsmode" hidden></p>
+    <p id="oddsfloor" hidden></p>
     <p id="leakfree" hidden>Launch odds are leave-one-out: a protocol&rsquo;s own token status never enters its own category or age-band rate (k&minus;y, n&minus;1). The logit odds use raw signals, not rates, so the leak fix applies to the rate path; the logit training labels carry no rate features.</p>
     <p>The board ranks every rankable pre-token protocol: <b class="num" data-acc="ranked"></b> rows. <span class="num" data-acc="live_set_aside"></span> protocols already record a token and are set aside. <span class="num" data-acc="excluded"></span> pre-token protocols are excluded by the brief&rsquo;s rule &mdash; no wrapped, staked or bridged product of a token that already trades: CEX <span class="num" data-acc="excluded_cex"></span>, versioned names <span class="num" data-acc="excluded_versioned"></span>, wrapped/staked <span class="num" data-acc="excluded_wrapped_staked"></span>, bridge/staking <span class="num" data-acc="excluded_bridge_staking"></span>. Watchlist protocols are always in. All <span class="num" data-acc="total"></span> snapshot protocols are accounted for in the ledger below.</p>
     <p>Farm verdicts are net economics on a <span class="num" data-model="deposit_usd"></span> deposit and a <span class="num" data-model="drop_share"></span> drop share: gross = odds &times; (deposit &divide; TVL) &times; drop share &times; expected value; fees = setup gas + weekly gas &times; ceil(hold days &divide; 7) + claim gas, at the midpoint gas of the protocol&rsquo;s chain; net = gross &minus; fees; net/hour = net &divide; (hold days &times; 24 + 1). Verdict: FARM if net &ge; <span class="num" data-model="verdict_farm_min_usd"></span>, THIN if net &ge; <span class="num" data-model="verdict_thin_min_usd"></span>, else SKIP. Each plan has 8 steps: the 6 action steps plus a total-fees step and a verdict step.</p>

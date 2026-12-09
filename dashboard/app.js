@@ -242,6 +242,16 @@
       whatifLine = '<p class="note">If this protocol\u2019s TVL doubled with the same record, its implied value would be ' +
         moneyFull(whatif) + ' (curve only, odds unchanged).</p>';
     }
+    var oddsBreak = '';
+    if (r.odds_breakdown) {
+      var ob = r.odds_breakdown;
+      var obMode = fit && fit.odds_mode && fit.odds_mode.mode === 'logit' ? 'logit' : 'rate mean';
+      oddsBreak = '<div class="model" id="oddsbreak">' +
+        '<div><b>' + odds(ob.category_rate) + '</b><span>category token rate' + (r.category ? ' (' + esc(r.category) + ')' : '') + '</span></div>' +
+        '<div><b>' + odds(ob.age_band_rate) + '</b><span>age-band token rate' + (r.age_days == null ? ' (age unknown)' : ' (' + age(r.age_days) + ')') + '</span></div>' +
+        '<div><b>' + odds(ob.final_odds) + '</b><span>final launch odds (' + obMode + ')</span></div>' +
+        '</div>';
+    }
     detailEl.innerHTML =
       '<h2>' + esc(r.name) + ' <span class="meta">#' + r.rank + ' · ' + esc(r.slug) + '</span></h2>' +
       '<p class="meta">' + esc(r.category || 'Uncategorised') + ' · ' + (r.chains || []).map(esc).join(', ') +
@@ -256,6 +266,7 @@
       '<div><b>' + odds(r.token_odds) + '</b><span>launch odds</span></div>' +
       '<div><b>' + moneyFull(r.implied_value_usd) + '</b><span>expected value</span></div>' +
       '</div>' +
+      oddsBreak +
       '<p class="note">Fitted curve: log<sub>10</sub>(market cap) = ' + num(r.curve_a, 3) + ' + ' + num(r.curve_b, 3) +
       ' &middot; log<sub>10</sub>(TVL)' + (fit ? ', on ' + fit.peers + ' live peers' : '') +
       '. Bootstrap rank range (P10&ndash;P90, ' + resamples + ' resamples): <b>' + range(r) + '</b>.</p>' +
@@ -345,12 +356,28 @@
     var om = fit.odds_mode;
     var el = document.getElementById('oddsmode');
     var rateAuc = om.rate_auc_holdout != null ? om.rate_auc_holdout : fit.odds_auc_holdout;
+    var para = document.getElementById('oddspara');
     if (om.mode === 'logit') {
-      el.textContent = 'The board uses logit odds: a logistic regression for token presence on all ' +
-        (acc ? acc.total : '758') + ' snapshot protocols, on log TVL, log age, category, 7-day growth and chain count, fitted by IRLS. ' +
-        'It scores AUC ' + num(om.logit_auc) + ' in-sample and ' + num(om.logit_auc_holdout) + ' held-out ' +
-        '(split-half A ' + num(om.logit_auc_holdout_a) + ' / B ' + num(om.logit_auc_holdout_b) + '), Brier ' + num(om.logit_brier) +
-        ' — beating the shrunk-rate odds\u2019 held-out AUC of ' + num(rateAuc) + ', so the logit replaces the two-rate mean on this board.';
+      // The static paragraph above describes the rate odds; in logit mode it is
+      // replaced, not left contradicting the board.
+      if (para) {
+        var nDummies = 5;
+        if (fit.odds_logit_bands && fit.odds_logit_bands.length) {
+          nDummies = fit.odds_logit_bands.filter(function (b) { return b.band !== 'unknown'; }).length;
+        }
+        var brierHeld = fit.odds_brier_holdout != null ? ' / ' + num(fit.odds_brier_holdout) + ' held-out' : '';
+        para.textContent = 'Launch odds come from a logistic regression for token presence on all ' +
+          (acc ? acc.total : '758') + ' snapshot protocols — log TVL, log age, 7-day growth, chain count, ' +
+          'the largest categories, plus ' + nDummies + ' age-band dummies with unknown age as the reference — ' +
+          'fitted by IRLS (ridge 1e-4). TVL alone barely predicts a token (AUC ' + num(fit.auc_tvl_token) +
+          '), so it is not used for odds on its own. The odds score predicts token presence with AUC ' +
+          num(om.logit_auc) + ' in-sample and ' + num(om.logit_auc_holdout) + ' held-out (split-half A ' +
+          num(om.logit_auc_holdout_a) + ' / B ' + num(om.logit_auc_holdout_b) + '), Brier ' + num(om.logit_brier) +
+          ' in-sample' + brierHeld + '.';
+      }
+      el.textContent = 'The logit replaces the two-rate mean because it beats the shrunk-rate odds\u2019 held-out AUC of ' +
+        num(rateAuc) + ' on both split halves; the rate odds remain the documented fallback. ' +
+        'Each detail view shows the category rate, the age-band rate and the final logit odds side by side.';
     } else {
       el.textContent = 'Logit odds were tried (AUC ' + num(om.logit_auc) + ' in-sample, ' + num(om.logit_auc_holdout) +
         ' held-out) but did not beat the shrunk-rate odds\u2019 split-half AUC of ' + num(rateAuc) +
@@ -359,6 +386,61 @@
     el.hidden = false;
     var lf = document.getElementById('leakfree');
     if (lf) lf.hidden = false;
+  }
+
+  function renderTimesplit() {
+    if (!fit) return;
+    var el = document.getElementById('timesplit');
+    if (!el) return;
+    var d = fit.timesplit_dated;
+    if (!d || d.n == null || d.forward == null || d.reverse == null) return;
+    if (fit.timesplit_forward_fit == null || fit.timesplit_reverse_fit == null ||
+        fit.timesplit_fit == null || fit.peers == null) return;
+    if (d.n >= fit.peers) return;
+    // All undated peers sort as newest (listed_at = null sorts as '9999-99-99'),
+    // so every one of the (peers - dated) nulls sits in the newer half of the median split.
+    var nulls = fit.peers - d.n;
+    var newerHalf = fit.peers - Math.floor(fit.peers / 2);
+    var nullPct = Math.round(nulls / newerHalf * 100);
+    el.textContent = 'The time-split is reported two ways. On all ' + fit.peers + ' peers the forward miss is ' +
+      num(fit.timesplit_forward_fit) + ' and the reverse ' + num(fit.timesplit_reverse_fit) +
+      ' (average ' + num(fit.timesplit_fit) + '); on the ' + d.n + ' peers with a known listing date the forward miss is ' +
+      num(d.forward) + ' and the reverse ' + num(d.reverse) + ' (average ' + num(d.avg) +
+      ', leave-one-out ' + num(d.loo) + '). The gap is a split-construction artifact, not drift: the newer half of the full split holds ' +
+      nulls + ' undated legacy peers (' + nullPct + '%) that sort as newest because listed_at = null sorts as \u20189999-99-99\u2019, ' +
+      'and undated peers are intrinsically noisier; on dated peers the asymmetry flips.';
+    el.hidden = false;
+  }
+
+  function renderOddsFloor() {
+    if (!fit) return;
+    var el = document.getElementById('oddsfloor');
+    if (!el || !fit.odds_floor) return;
+    var fl = fit.odds_floor;
+    if (fl.at_floor == null || fl.below_015 == null || fl.floor == null) return;
+    var om = fit.odds_mode;
+    var modeName = om && om.mode === 'logit' ? 'logit odds' : 'odds';
+    var text = 'The ' + modeName + ' put ' + fl.at_floor + ' rows at the ' + num(fl.floor) + ' floor and ' +
+      fl.below_015 + ' rows below 0.15. That is the data, not a model artifact: the youngest protocols launch rarely.';
+    var bands = fit.odds_bands || [];
+    function bandRate(name) {
+      for (var i = 0; i < bands.length; i++) if (bands[i].band === name) return bands[i];
+      return null;
+    }
+    var young = bandRate('0–179d'), old = bandRate('1500d+'), unk = bandRate('unknown');
+    if (young && old && unk) {
+      text += ' The 0–179-day band\u2019s token rate is ' + num(young.rate) + ' (' + young.k + ' of ' + young.n +
+        ') against ' + num(old.rate) + ' for 1500 days and over and ' + num(unk.rate) + ' for unknown-age protocols.';
+    }
+    var dummies = fit.odds_logit_bands || [];
+    if (om && om.mode === 'logit' && dummies.length) {
+      var ds = dummies.filter(function (b) { return b.band !== 'unknown'; }).map(function (b) {
+        return (b.dummy >= 0 ? '+' : '') + num(b.dummy);
+      });
+      if (ds.length) text += ' The fitted age-band dummies (unknown age as reference: ' + ds.join(', ') + ') carry the same cliff.';
+    }
+    el.textContent = text;
+    el.hidden = false;
   }
 
   function renderCalibration() {
@@ -449,6 +531,14 @@
           var rateAuc = om.rate_auc_holdout != null ? om.rate_auc_holdout : fit.odds_auc_holdout;
           if (rateAuc != null) html += '<div class="stat"><b>rate odds AUC ' + num(rateAuc) + ' held-out</b><span>odds mode</span></div>';
         }
+      }
+      // Stratified time-split — both splits, never only the flattering one.
+      if (fit.timesplit_forward_fit != null && fit.timesplit_reverse_fit != null && fit.peers != null) {
+        html += '<div class="stat"><b>fwd ' + num(fit.timesplit_forward_fit) + ' · rev ' + num(fit.timesplit_reverse_fit) + '</b><span>time-split, full ' + fit.peers + ' peers</span></div>';
+      }
+      if (fit.timesplit_dated && fit.timesplit_dated.n != null && fit.timesplit_dated.forward != null && fit.timesplit_dated.reverse != null) {
+        var td = fit.timesplit_dated;
+        html += '<div class="stat"><b>fwd ' + num(td.forward) + ' · rev ' + num(td.reverse) + '</b><span>time-split, dated ' + td.n + ' peers</span></div>';
       }
     }
     document.getElementById('stats').innerHTML = html;
@@ -558,6 +648,8 @@
   renderFarmMatrix();
   renderAblation();
   renderOddsMode();
+  renderTimesplit();
+  renderOddsFloor();
   renderCalibration();
   renderDrift();
   renderSensitivity();

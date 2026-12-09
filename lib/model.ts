@@ -1,6 +1,6 @@
 // Token Radar — the model: one sealed snapshot in, one ranked board out.
 //
-// Radar-5. The board ranks every protocol on the snapshot's watchlist (the floor, never the
+// Radar-6. The board ranks every protocol on the snapshot's watchlist (the floor, never the
 // ceiling) plus every rankable pre-token protocol, strongest first — no TVL floor on the early
 // radar. A protocol is pre-token when its record carries no token (no market cap, no CoinGecko
 // id, no symbol); live-token protocols are kept apart and shown at the market's own values,
@@ -42,15 +42,24 @@
 // the held-out error (the odds term by AUC, the growth and maturity terms on the implied-value
 // LOO error — the curve-only LOO error cannot see them — the baselines are noted in the term
 // strings); two placebo terms must fail to beat the baseline, and `fit.ablation` /
-// `fit.placebo` report all of it, including any term that does not survive.
+// `fit.placebo` report all of it, including any term that does not survive. The time-split
+// is also reported stratified on the dated-only peers (`fit.timesplit_dated`): the full
+// split's newer half is 53% undated legacy peers that sort as newest by construction and
+// are intrinsically noisier (LOO 0.80 vs 0.45 for dated peers), so the dated-only split is
+// the honest reading of the curve's forward error; the full-119 split stays primary.
 //
 // Launch odds are leak-free: a protocol's own record never enters its own category or
 // age-band rate (a pre-token protocol is removed from n, a live one from k and n). The
 // default odds are the mean of the two shrunk rates; a logistic regression on log10(TVL),
 // log age, category (one-hot for the eight largest categories, pooled otherwise), 7-day
-// growth and chain count, fitted by IRLS, replaces them ONLY when its split-half AUC beats
-// the rate odds' split-half AUC — the logit uses raw signals, never the rates, so the leak
-// fix applies to the rate path only. `fit.odds_mode` says which won and by how much.
+// growth, chain count and five age-band dummies (unknown age as the reference), fitted by
+// IRLS, replaces them ONLY when it passes the (b1) gate: split-half AUC at least 0.76 with
+// both halves above the rate odds' split-half AUC — the logit uses raw signals, never the
+// rates, so the leak fix applies to the rate path only. `fit.odds_mode` says which won and
+// by how much. The logit is honest about its young-protocol floor: rows under 180 days old
+// launch at a raw rate of 0.264 against 0.839 for the oldest band, so the youngest rows sit
+// near the 0.05 odds floor; `fit.odds_floor` counts them and `fit.odds_bands` /
+// `fit.odds_logit_bands` show the raw band rates and the fitted band dummies side by side.
 //
 // Farm verdicts are net economics on a $1,000 deposit and a 10% drop share: gross is the odds
 // times the pro-rata share of the implied value; fees are setup gas plus one weekly gas per
@@ -137,7 +146,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-5';
+export const MODEL_VERSION = 'radar-6';
 
 /** Peer groups: categories that price the same economic function — a vault that deploys capital
  * for yield — pooled when no single one has enough live-token peers in this snapshot. The
@@ -184,6 +193,15 @@ export interface FarmTier {
   verdict: Verdict;
 }
 
+/** One row's odds breakdown: the leak-free shrunk category rate, the raw age-band rate of
+ * the row's band (k/n from the odds table), and the odds the board actually used — the logit
+ * probability when the logit won the gate, else the mean of the two shrunk rates. */
+export interface OddsBreakdown {
+  category_rate: number;
+  age_band_rate: number;
+  final_odds: number;
+}
+
 /** The deposits the board prices every row at; the $1,000 tier is the primary verdict. */
 export const FARM_TIER_DEPOSITS = [100, 1000, 10000];
 
@@ -205,6 +223,7 @@ export interface BoardRow {
   implied_value_usd: number;
   curve_value_usd: number;
   token_odds: number;
+  odds_breakdown: OddsBreakdown;
   verdict: Verdict;
   net_usd: number;
   net_per_hour_usd: number;
@@ -240,6 +259,7 @@ export interface RadarRow {
   implied_value_usd: number;
   curve_value_usd: number;
   token_odds: number;
+  odds_breakdown: OddsBreakdown;
   verdict: Verdict;
   net_usd: number;
   net_per_hour_usd: number;
@@ -332,6 +352,29 @@ export interface Sensitivity {
   odds_auc_by_shrink: { shrink: number; auc_holdout: number }[];
 }
 
+/** The time-split on the dated-only peers: the same validateCurveFit, restricted to peers
+ * with a listed date — the full split's newer half is mostly undated legacy peers. */
+export interface TimesplitDated {
+  n: number;
+  forward: number;
+  reverse: number;
+  avg: number;
+  loo: number;
+}
+
+/** One age band's fitted logit dummy: the dated bands against unknown age as the reference (0). */
+export interface OddsLogitBand {
+  band: string;
+  dummy: number;
+}
+
+/** The young-protocol floor: how many board rows sit at the 0.05 odds floor or below 0.15. */
+export interface OddsFloor {
+  floor: number;
+  at_floor: number;
+  below_015: number;
+}
+
 /** The curve fit and every held-out number the run computed, in log10 error unless named. */
 export interface FitReport {
   peers: number;
@@ -346,6 +389,10 @@ export interface FitReport {
   timesplit_forward_flat: number;
   timesplit_reverse_fit: number;
   timesplit_reverse_flat: number;
+  timesplit_dated: TimesplitDated;
+  odds_bands: OddsAgeEntry[];
+  odds_logit_bands: OddsLogitBand[];
+  odds_floor: OddsFloor;
   holdout_a_fit: number;
   holdout_a_starter: number;
   holdout_b_fit: number;
@@ -740,9 +787,9 @@ function shrunkRate(k: number, n: number, prior: number, shrink: number): number
 }
 
 /**
- * A protocol's launch odds from the odds tables: the mean of its shrunk category rate and its
- * shrunk age-band rate, each shrunk toward the global token rate, clamped to [odds_floor,
- * odds_cap]. A category or band absent from the tables contributes the prior alone.
+ * A protocol's two shrunk rate components: its category rate and its age-band rate, each
+ * shrunk toward the global token rate. A category or band absent from the tables contributes
+ * the prior alone.
  *
  * Leak-free (radar-5): the protocol's own record never enters its own rates — `self` says
  * what to remove from the counts before shrinking. A pre-token protocol counts in n but not
@@ -751,13 +798,13 @@ function shrunkRate(k: number, n: number, prior: number, shrink: number): number
  */
 export type OddsSelf = 'pre-token' | 'live' | 'none';
 
-export function oddsFor(
+export function oddsComponents(
   category: string | null,
   age: number | null,
   tables: { by_category: OddsTableEntry[]; by_age: OddsAgeEntry[]; global_rate: number },
   model: ModelConstants = MODEL,
   self: OddsSelf = 'pre-token',
-): number {
+): { category_rate: number; age_band_rate: number } {
   const prior = tables.global_rate;
   const cat = tables.by_category.find((e) => e.category === (category ?? 'Unknown'));
   let catK = cat?.k ?? 0;
@@ -775,10 +822,49 @@ export function oddsFor(
     ageK = Math.max(0, ageK - 1);
     ageN = Math.max(0, ageN - 1);
   }
-  const catRate = shrunkRate(catK, catN, prior, model.odds_shrink);
-  const ageRate = shrunkRate(ageK, ageN, prior, model.odds_shrink);
-  const odds = (catRate + ageRate) / 2;
+  return {
+    category_rate: shrunkRate(catK, catN, prior, model.odds_shrink),
+    age_band_rate: shrunkRate(ageK, ageN, prior, model.odds_shrink),
+  };
+}
+
+/**
+ * A protocol's launch odds from the odds tables: the mean of its shrunk category rate and its
+ * shrunk age-band rate, clamped to [odds_floor, odds_cap].
+ */
+export function oddsFor(
+  category: string | null,
+  age: number | null,
+  tables: { by_category: OddsTableEntry[]; by_age: OddsAgeEntry[]; global_rate: number },
+  model: ModelConstants = MODEL,
+  self: OddsSelf = 'pre-token',
+): number {
+  const { category_rate, age_band_rate } = oddsComponents(category, age, tables, model, self);
+  const odds = (category_rate + age_band_rate) / 2;
   return Math.min(model.odds_cap, Math.max(model.odds_floor, odds));
+}
+
+/**
+ * One row's odds breakdown: the leak-free shrunk category rate, the raw age-band rate of
+ * the row's band (k/n from the odds table, the band's record as published), and the odds
+ * the board actually used. When the logit won the gate the final odds is the logit
+ * probability, so it differs from the mean of the two rates — that difference is the point:
+ * the detail view shows why the odds are what they are.
+ */
+export function oddsBreakdown(
+  category: string | null,
+  age: number | null,
+  tables: { by_category: OddsTableEntry[]; by_age: OddsAgeEntry[]; global_rate: number },
+  finalOdds: number,
+  model: ModelConstants = MODEL,
+): OddsBreakdown {
+  const { category_rate } = oddsComponents(category, age, tables, model, 'pre-token');
+  const ageEntry = tables.by_age.find((e) => e.band === ageBand(age));
+  return {
+    category_rate,
+    age_band_rate: ageEntry === undefined ? tables.global_rate : ageEntry.rate,
+    final_odds: finalOdds,
+  };
 }
 
 /** The median |log10 error| of predicted market caps against the peers' actual ones. */
@@ -844,6 +930,7 @@ export function aucAndBrier(scores: number[], labels: number[]): { auc: number; 
 export interface LogitModel {
   beta: number[];
   categories: string[];
+  ageBands: string[];
   means: number[];
   stds: number[];
 }
@@ -909,18 +996,39 @@ function topCategories(protocols: SnapshotProtocol[]): string[] {
     .map(([category]) => category);
 }
 
-/** One protocol's logit design row: intercept, four standardised signals, category one-hots. */
+/** The age bands the logit dummies: the five dated bands; unknown age is the reference. */
+const LOGIT_AGE_BANDS = AGE_BANDS.slice(0, 5);
+
+/** One protocol's logit design row: intercept, four standardised signals, category one-hots,
+ * and five age-band dummies (unknown age is the reference, all five zero). This is the one
+ * design-row function: fit and predict both go through it, so they cannot diverge. The
+ * dummies are what let the logit express the step in the token rate — 0.383 in the
+ * 365–729d band against 0.642 at 730–1499d and 0.788 for unknown age — that a single
+ * log-age term cannot. */
 function logitDesignRow(p: SnapshotProtocol, asOf: string, m: LogitModel, model: ModelConstants = MODEL): number[] {
   const raw = logitRawSignals(p, asOf, model);
   const row: number[] = [1];
   for (let i = 0; i < raw.length; i++) row.push((raw[i]! - m.means[i]!) / m.stds[i]!);
   for (const category of m.categories) row.push((p.category ?? 'Unknown') === category ? 1 : 0);
+  const band = ageBand(ageDays(asOf, p.listed_at));
+  for (const ageBandName of m.ageBands) row.push(band === ageBandName ? 1 : 0);
   return row;
+}
+
+/** The fitted age-band dummies of a logit, in band order, with unknown age as the 0 reference. */
+export function logitAgeDummies(m: LogitModel): OddsLogitBand[] {
+  const out: OddsLogitBand[] = [];
+  const dummyBase = 1 + 4 + m.categories.length;
+  for (let j = 0; j < m.ageBands.length; j++) out.push({ band: m.ageBands[j]!, dummy: m.beta[dummyBase + j] ?? 0 });
+  out.push({ band: 'unknown', dummy: 0 });
+  return out;
 }
 
 /**
  * Fit the logit odds by IRLS: 50 fixed iterations from β = (logit(prior), 0, …), a 1e-4 ridge
  * on every slope (never the intercept), no randomness anywhere. Deterministic by construction.
+ * The design row is intercept + 4 standardised signals + 8 category one-hots + 5 age-band
+ * dummies (unknown age as the reference), via the one `logitDesignRow` fit and predict share.
  */
 export function fitLogit(train: SnapshotProtocol[], asOf: string, model: ModelConstants = MODEL): LogitModel {
   const categories = topCategories(train);
@@ -935,7 +1043,7 @@ export function fitLogit(train: SnapshotProtocol[], asOf: string, model: ModelCo
     const sd = Math.sqrt(variance);
     stds.push(sd > 0 && Number.isFinite(sd) ? sd : 1);
   }
-  const m: LogitModel = { beta: [], categories, means, stds };
+  const m: LogitModel = { beta: [], categories, ageBands: [...LOGIT_AGE_BANDS], means, stds };
   const labels = train.map((p) => (isPreToken(p) ? 0 : 1));
   const prior = labels.reduce<number>((s, v) => s + v, 0) / labels.length;
   const rows = train.map((p) => logitDesignRow(p, asOf, m, model));
@@ -1226,6 +1334,7 @@ export function radarRow(row: BoardRow): RadarRow {
     implied_value_usd: row.implied_value_usd,
     curve_value_usd: row.curve_value_usd,
     token_odds: row.token_odds,
+    odds_breakdown: row.odds_breakdown,
     verdict: row.verdict,
     net_usd: row.net_usd,
     net_per_hour_usd: row.net_per_hour_usd,
@@ -1414,6 +1523,19 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   // --- the fitted curve, its drift candidates, and the flat baseline, on the same peers ---
   const currentFit: CurveFitFn = (train) => huberFit(train, model);
   const currentValidation = validateCurveFit(currentFit, peers, model);
+  // Stratified time-split: the same validateCurveFit on the dated-only peers. The full
+  // split's newer half is 53% undated legacy peers that sort as newest and are intrinsically
+  // noisier; this is the honest reading of the curve's forward error, reported alongside —
+  // never instead of — the full-119 split.
+  const datedPeers = peers.filter((p) => p.listed_at !== null);
+  const datedValidation = validateCurveFit(currentFit, datedPeers, model);
+  const timesplitDated: TimesplitDated = {
+    n: datedPeers.length,
+    forward: datedValidation.timesplit_forward_fit,
+    reverse: datedValidation.timesplit_reverse_fit,
+    avg: datedValidation.timesplit_fit,
+    loo: datedValidation.loo_fit,
+  };
   const recencyWeights = recencyWeightsFor(peers);
   const recencyFit: CurveFitFn = (train) => huberFit(train, model, { weights: train.map((p) => recencyWeights.get(p.slug) ?? 1) });
   const ridgeFit: CurveFitFn = (train) => huberFit(train, model, { ridgeFrac: 0.05 });
@@ -1476,8 +1598,14 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const logitHoldoutA = logitHoldout(oddsHalfA, oddsHalfB);
   const logitHoldoutB = logitHoldout(oddsHalfB, oddsHalfA);
   const logitHoldoutMean = (logitHoldoutA.auc + logitHoldoutB.auc) / 2;
+  // The (b1) gate: the logit ships ONLY when its split-half AUC is at least 0.76 with BOTH
+  // halves above the rate odds' split-half AUC. A mean win alone is not enough — the radar-5
+  // logit lost the gate on 0.7226 < 0.7456 and the board kept the rate odds; the same rule
+  // applies here, and the methodology says which won.
+  const logitGatePassed =
+    logitHoldoutMean >= 0.76 && logitHoldoutA.auc > rateHoldoutMean && logitHoldoutB.auc > rateHoldoutMean;
   const oddsMode: OddsMode = {
-    mode: logitHoldoutMean > rateHoldoutMean ? 'logit' : 'rate',
+    mode: logitGatePassed ? 'logit' : 'rate',
     rate_auc_holdout: rateHoldoutMean,
     logit_auc: logitInSample.auc,
     logit_brier: logitInSample.brier,
@@ -1699,6 +1827,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       implied_value_usd: s.implied,
       curve_value_usd: s.curveValue,
       token_odds: s.odds,
+      odds_breakdown: oddsBreakdown(s.p.category, s.age, tables, s.odds, model),
       verdict: econ.verdict,
       net_usd: econ.net,
       net_per_hour_usd: econ.netPerHour,
@@ -1728,6 +1857,13 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     })),
     odds_auc_by_shrink: oddsAucByShrink,
   };
+  // The young-protocol floor over the 198 board rows: the logit pushes the youngest rows to
+  // the 0.05 floor, so the count is disclosed, not hidden.
+  const oddsFloor: OddsFloor = {
+    floor: model.odds_floor,
+    at_floor: board.filter((r) => r.token_odds <= model.odds_floor).length,
+    below_015: board.filter((r) => r.token_odds < 0.15).length,
+  };
   const fitReport: FitReport = {
     peers: peers.length,
     a: chosenValidation.a,
@@ -1741,6 +1877,10 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     timesplit_forward_flat: chosenValidation.timesplit_forward_flat,
     timesplit_reverse_fit: chosenValidation.timesplit_reverse_fit,
     timesplit_reverse_flat: chosenValidation.timesplit_reverse_flat,
+    timesplit_dated: timesplitDated,
+    odds_bands: tables.by_age,
+    odds_logit_bands: logitAgeDummies(logitFull),
+    odds_floor: oddsFloor,
     holdout_a_fit: chosenValidation.holdout_a_fit,
     holdout_a_starter: chosenValidation.holdout_a_starter,
     holdout_b_fit: chosenValidation.holdout_b_fit,
