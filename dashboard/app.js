@@ -122,6 +122,9 @@
     if (!r) { state.detail = ''; detailEl.hidden = true; return; }
     state.detail = slug;
     var base = r.tvl_usd * r.comps_multiple;
+    var recomputed = Math.max(1, Math.round(r.tvl_usd * r.comps_multiple * r.growth_multiplier * r.maturity_multiplier));
+    var checkLine = '<p class="note">The page recomputes this row as ' + moneyFull(recomputed) +
+      (recomputed === r.implied_value_usd ? ' — the same number the board carries.' : ' (the board carries ' + moneyFull(r.implied_value_usd) + ').') + '</p>';
     var steps = (r.farm_steps || []).map(function (s) {
       var at = s.indexOf(' Cost: ');
       if (at < 0) return '<li>' + esc(s) + '</li>';
@@ -139,6 +142,7 @@
       '<div><b>&times;' + r.maturity_multiplier.toFixed(2) + '</b><span>maturity (' + (r.age_days == null ? 'age unknown' : r.age_days + ' days, no token') + ')</span></div>' +
       '<div><b>' + moneyFull(r.implied_value_usd) + '</b><span>implied value</span></div>' +
       '</div>' +
+      checkLine +
       '<h3>How to farm it</h3><ol>' + steps + '</ol>' +
       '<p><button id="closedetail" type="button">Close detail</button></p>';
     detailEl.hidden = false;
@@ -172,7 +176,7 @@
   function renderStats() {
     var total = rows.reduce(function (s, r) { return s + r.implied_value_usd; }, 0);
     document.getElementById('stats').innerHTML =
-      '<div class="stat"><b>' + D.watchlist_size + '</b><span>watchlist</span></div>' +
+      '<div class="stat"><b>' + D.watchlist_covered + ' / ' + D.watchlist_size + '</b><span>watchlist covered</span></div>' +
       '<div class="stat"><b>' + D.board_size + '</b><span>board rows</span></div>' +
       '<div class="stat"><b>' + D.early_size + '</b><span>early finds</span></div>' +
       '<div class="stat"><b>' + money(total) + '</b><span>total implied</span></div>' +

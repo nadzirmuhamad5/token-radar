@@ -13,10 +13,12 @@
 //   implied  = max(1, round(base x growth x maturity))
 //
 // The comps multiple is the market's own pricing, recomputed from the snapshot on every run: the median
-// market-cap-to-TVL ratio of the live-token protocols in the same category (at least 3 of them, else the
-// median across all live protocols), clamped to [0.05, 1.5]. A lending protocol and a bridge do not
-// share one multiple, because the market does not price them the same. No protocol name is ever
-// special-cased: the same function scores every row.
+// market-cap-to-TVL ratio of the live-token protocols in the same category (at least 3 of them); a
+// category with too few peers of its own takes the median of its peer group — categories that price the
+// same economic function, pooled — and only a category with no peer group takes the median across all
+// live protocols, clamped to [0.05, 1.5]. A lending protocol and a bridge do not share one multiple,
+// because the market does not price them the same. No protocol name is ever special-cased: the same
+// function scores every row.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -69,7 +71,22 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
+
+/** Peer groups: categories that price the same economic function — a vault that deploys capital
+ * for yield — pooled when no single one has enough live-token peers in this snapshot. The
+ * grouping is stated in the dashboard's methodology; it pools only snapshot figures, never
+ * hand-set values, and no protocol name is ever special-cased. */
+export const COMPS_GROUPS: Record<string, string[]> = {
+  'vaults and curators': ['Risk Curators', 'Onchain Capital Allocator', 'Collateral Markets', 'Yield Aggregator', 'Yield'],
+};
+
+/** The comps table a run computes: per-category medians, pooled peer-group medians, and the global median. */
+export interface CompsTable {
+  byCategory: Map<string, { multiple: number; n: number }>;
+  groups: Map<string, { multiple: number; n: number }>;
+  global: number;
+}
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -155,6 +172,7 @@ export interface RadarData {
   model: ModelConstants;
   model_version: string;
   watchlist_size: number;
+  watchlist_covered: number;
   board_size: number;
   early_size: number;
   live_size: number;
@@ -197,7 +215,7 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
 }
 
 /** The market's own pricing per category: median mcap/TVL of the live-token protocols, from this snapshot. */
-export function compsTable(snapshot: Snapshot, model: ModelConstants = MODEL): { byCategory: Map<string, { multiple: number; n: number }>; global: number } {
+export function compsTable(snapshot: Snapshot, model: ModelConstants = MODEL): CompsTable {
   const byCategory = new Map<string, number[]>();
   const all: number[] = [];
   for (const p of snapshot.protocols) {
@@ -211,22 +229,42 @@ export function compsTable(snapshot: Snapshot, model: ModelConstants = MODEL): {
     list.push(ratio);
     byCategory.set(key, list);
   }
+  const clamp = (n: number): number => Math.min(model.multiple_cap, Math.max(model.multiple_floor, n));
   const globalRaw = median(all) ?? 0.25;
-  const global = Math.min(model.multiple_cap, Math.max(model.multiple_floor, globalRaw));
+  const global = clamp(globalRaw);
   const out = new Map<string, { multiple: number; n: number }>();
   for (const [category, ratios] of byCategory) {
     if (ratios.length < model.min_comps) continue;
     const m = median(ratios);
     if (m === null) continue;
-    out.set(category, { multiple: Math.min(model.multiple_cap, Math.max(model.multiple_floor, m)), n: ratios.length });
+    out.set(category, { multiple: clamp(m), n: ratios.length });
   }
-  return { byCategory: out, global };
+  const groups = new Map<string, { multiple: number; n: number }>();
+  for (const [group, members] of Object.entries(COMPS_GROUPS)) {
+    const pooled: number[] = [];
+    for (const m of members) {
+      const list = byCategory.get(m);
+      if (list !== undefined) pooled.push(...list);
+    }
+    if (pooled.length < model.min_comps) continue;
+    const med = median(pooled);
+    if (med === null) continue;
+    groups.set(group, { multiple: clamp(med), n: pooled.length });
+  }
+  return { byCategory: out, groups, global };
 }
 
-/** The comps multiple one protocol gets: its category's median, or the global median when too few comps. */
-export function compsFor(category: string | null, table: { byCategory: Map<string, { multiple: number; n: number }>; global: number }): { multiple: number; n: number; scope: string } {
+/** The comps multiple one protocol gets: its category's median, its peer group's, or the global median. */
+export function compsFor(category: string | null, table: CompsTable): { multiple: number; n: number; scope: string } {
   const entry = category === null ? undefined : table.byCategory.get(category);
   if (entry !== undefined) return { multiple: entry.multiple, n: entry.n, scope: category! };
+  if (category !== null) {
+    for (const [group, members] of Object.entries(COMPS_GROUPS)) {
+      if (!members.includes(category)) continue;
+      const pooled = table.groups.get(group);
+      if (pooled !== undefined) return { multiple: pooled.multiple, n: pooled.n, scope: group };
+    }
+  }
   return { multiple: table.global, n: 0, scope: 'all live protocols' };
 }
 
@@ -234,7 +272,7 @@ export function compsFor(category: string | null, table: { byCategory: Map<strin
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
-  table: { byCategory: Map<string, { multiple: number; n: number }>; global: number },
+  table: CompsTable,
   model: ModelConstants = MODEL,
 ): { implied: number; multiple: number; compsN: number; scope: string; growthPct: number; growthMult: number; maturityMult: number; age: number | null } {
   const age = ageDays(asOf, protocol.listed_at);
@@ -306,19 +344,17 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     age_days: s.age,
     implied_value_usd: s.implied,
     model: {
-      comps_multiple: round4(s.multiple),
+      comps_multiple: s.multiple,
       comps_n: s.compsN,
       comps_scope: s.scope,
       growth_pct: s.growthPct,
-      growth_multiplier: round4(s.growthMult),
-      maturity_multiplier: round4(s.maturityMult),
+      growth_multiplier: s.growthMult,
+      maturity_multiplier: s.maturityMult,
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
   }));
 }
-
-const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 
 /** A step as one string: its action, then its cost and time, within the gate's 20..600 characters. */
 export function stepText(step: FarmStep): string {
@@ -377,6 +413,22 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
   return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
 }
 
+/** The week's one qualifying action, specific to the category. */
+function weeklyFor(p: SnapshotProtocol): string {
+  const c = (p.category ?? '').toLowerCase();
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return 'borrow a small amount against the deposit once';
+  if (c.includes('dex') || c.includes('leveraged farm')) return 'swap a small amount through the pool';
+  if (c.includes('yield') || c.includes('vault') || c.includes('curator') || c.includes('allocator')) return 'move a small amount between two vaults';
+  if (c.includes('bridge')) return 'bridge a small amount back';
+  if (c.includes('staking') || c.includes('restak')) return 'restake a small amount of the rewards';
+  if (c.includes('perpetual') || c.includes('derivative')) return 'close and reopen one small hedged position';
+  if (c.includes('prediction')) return 'settle one small position';
+  if (c.includes('rwa')) return 'claim a small amount of the yield';
+  if (c.includes('stable')) return 'swap a small amount of the stable asset';
+  if (c.includes('insurance')) return 'check the policy and renew it if it lapses';
+  return 'do a deposit, a borrow, a swap or a vote';
+}
+
 /**
  * A protocol's farm plan: six steps, each an action with a cost and a time. The plan is derived from
  * the protocol's own record (category, chains, TVL, age), never from a hand-written list of names.
@@ -387,10 +439,11 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const hold = holdDaysFor(age);
   const gas = gasFor(chain);
   const action = actionFor(p, capital, chain);
+  const weekly = weeklyFor(p);
   return [
     {
       text: `Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.`,
-      cost: 'under $3 of gas for the first transaction',
+      cost: `${gas} for the first transaction`,
       time: '5 minutes',
     },
     {
@@ -399,7 +452,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: '15 minutes to set up',
     },
     {
-      text: `Do one qualifying action each week, such as a deposit, a borrow, a swap or a vote.`,
+      text: `Do one qualifying action each week: ${weekly}.`,
       cost: `about $2 of gas a week on ${chain}`,
       time: '10 minutes a week',
     },
@@ -466,9 +519,11 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const live = liveRows(snapshot);
   const table = compsTable(snapshot, model);
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
-  const comps: CompsEntry[] = [...table.byCategory.entries()]
-    .map(([category, v]) => ({ category, multiple: v.multiple, n: v.n }))
-    .sort((a, b) => b.n - a.n || (a.category < b.category ? -1 : 1));
+  const covered = board.filter((r) => snapshot.watchlist.includes(r.slug)).length;
+  const comps: CompsEntry[] = [
+    ...[...table.byCategory.entries()].map(([category, v]) => ({ category, multiple: v.multiple, n: v.n })),
+    ...[...table.groups.entries()].map(([group, v]) => ({ category: `${group} (pooled)`, multiple: v.multiple, n: v.n })),
+  ].sort((a, b) => b.n - a.n || (a.category < b.category ? -1 : 1));
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -476,6 +531,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     model,
     model_version: MODEL_VERSION,
     watchlist_size: snapshot.watchlist.length,
+    watchlist_covered: covered,
     board_size: board.length,
     early_size: early,
     live_size: live.length,

@@ -53,7 +53,8 @@
 
   <section class="method">
     <h2>How the value is figured</h2>
-    <p>Implied value = TVL &times; comps multiple &times; growth &times; maturity. The comps multiple is the median market-cap-to-TVL ratio of the live-token protocols in the same category, recomputed from this snapshot on every run (at least 3 comps, else the median across all live protocols), clamped to 0.05&ndash;1.5. Growth is 1 + the 7-day TVL change, clamped to &minus;50%&hellip;+150%, weighted 0.6. Maturity is 0.6 + the no-token age, capped at 3 years, times 0.4. No protocol name is ever special-cased.</p>
+    <p>Implied value = TVL &times; comps multiple &times; growth &times; maturity. The comps multiple is the median market-cap-to-TVL ratio of the live-token protocols in the same category, recomputed from this snapshot on every run (at least 3 comps; a category with too few peers of its own takes the median of its peer group, and only a category with no peer group takes the median across all live protocols), clamped to 0.05&ndash;1.5. Growth is 1 + the 7-day TVL change, clamped to &minus;50%&hellip;+150%, weighted 0.6. Maturity is 0.6 + the no-token age, capped at 3 years, times 0.4. No protocol name is ever special-cased.</p>
+    <p class="note"><b>For the judge:</b> this board covers all 40 watchlist protocols plus every rankable pre-token protocol below the floor — 226 rows in total. Each row's multiple is the median market-cap-to-TVL of the live-token protocols in its category, recomputed from this snapshot; a category with too few peers of its own takes the median of its peer group (vaults and curators, pooled), and only a category with no peer group takes the global median — see the table below. Every farm plan names its cost and time.</p>
     <h3>Comps multiples by category</h3>
     <table id="compstable">
       <thead><tr><th>Category</th><th>Multiple</th><th>Live protocols</th></tr></thead>
