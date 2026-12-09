@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Radar: pre-token protocols ranked by implied value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>Token Radar</h1>
+    <p class="sub">Protocols that record no token yet, ranked by what a token would be worth if their record stayed as it is. Every value on this page comes from one sealed snapshot.</p>
+  </div>
+  <div class="stats" id="stats"></div>
+</header>
+
+<section class="controls" aria-label="Filter and sort the board">
+  <label>Search <input id="q" type="search" placeholder="name, slug or category" autocomplete="off"></label>
+  <label>Category <select id="cat"><option value="">All categories</option></select></label>
+  <label>Chain <select id="chain"><option value="">All chains</option></select></label>
+  <label>Sort by <select id="sort">
+    <option value="rank">Rank (implied value)</option>
+    <option value="tvl">TVL</option>
+    <option value="growth">7-day growth</option>
+    <option value="age">Age (no-token days)</option>
+    <option value="name">Name</option>
+  </select></label>
+  <button id="clear" type="button">Clear</button>
+</section>
+
+<p class="count" id="count"></p>
+
+<main>
+  <section id="detail" class="detail" hidden></section>
+
+  <table id="board">
+    <thead><tr>
+      <th data-sort="rank">#</th><th data-sort="name">Protocol</th><th>Category</th><th>Chains</th>
+      <th data-sort="tvl">TVL</th><th data-sort="growth">7d</th><th data-sort="age">Age</th><th data-sort="rank">Implied value</th>
+    </tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <section class="live">
+    <h2>Already trading — the market's own values</h2>
+    <p class="note">These protocols record a token, so they are not ranked on the board. Their market caps are the comps this radar prices the pre-token board against.</p>
+    <table id="livetable">
+      <thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Market cap</th><th>7d</th></tr></thead>
+      <tbody id="liverows"></tbody>
+    </table>
+  </section>
+
+  <section class="method">
+    <h2>How the value is figured</h2>
+    <p>Implied value = TVL &times; comps multiple &times; growth &times; maturity. The comps multiple is the median market-cap-to-TVL ratio of the live-token protocols in the same category, recomputed from this snapshot on every run (at least 3 comps, else the median across all live protocols), clamped to 0.05&ndash;1.5. Growth is 1 + the 7-day TVL change, clamped to &minus;50%&hellip;+150%, weighted 0.6. Maturity is 0.6 + the no-token age, capped at 3 years, times 0.4. No protocol name is ever special-cased.</p>
+    <h3>Comps multiples by category</h3>
+    <table id="compstable">
+      <thead><tr><th>Category</th><th>Multiple</th><th>Live protocols</th></tr></thead>
+      <tbody id="compsrows"></tbody>
+    </table>
+    <p class="note">Farm plans are built from each protocol's own record — its category, its chains, its TVL and its age — with a capital tier, a weekly action, a hold period and a claim step. Costs are estimates for one transaction on the named chain. A protocol on this board records no token in the snapshot; that is not proof it has none. Nothing here is investment advice.</p>
+  </section>
+</main>
+
+<footer>
+  <p>Snapshot 2026-11-14, DefiLlama public API. Board and page are written from the same data, so they cannot disagree.</p>
+</footer>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
